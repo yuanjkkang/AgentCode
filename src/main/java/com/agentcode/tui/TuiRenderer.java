@@ -969,6 +969,11 @@ final class TuiRenderer {
       right.add(metric("compact", compactNotification, Ansi.YELLOW));
     }
 
+    String strategyNotice = app.strategyIdleNotice();
+    if (strategyNotice != null && !strategyNotice.isBlank()) {
+      left.add(Ansi.YELLOW + Ansi.truncatePlain(strategyNotice, Math.max(12, termWidth / 2)) + Ansi.RESET);
+    }
+
     if (left.isEmpty() && right.isEmpty() && !app.isBusy()) {
       left.add(Ansi.DIM + "ready" + Ansi.RESET);
     }

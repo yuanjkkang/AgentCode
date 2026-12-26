@@ -15,10 +15,15 @@ import com.agentcode.core.ProviderUsage;
 import com.agentcode.model.ModelAdapter;
 import com.agentcode.model.ModelAdapterFactory;
 import com.agentcode.model.MockModelAdapter;
+import com.agentcode.reflection.ExperienceChainStore;
+import com.agentcode.reflection.ExperienceRecorder;
 import com.agentcode.reflection.ReflectionService;
 import com.agentcode.context.RepoMapService;
 import com.agentcode.fs.CanonicalPath;
 import com.agentcode.fs.PathRuleService;
+import com.agentcode.evaluation.SessionStrategyState;
+import com.agentcode.evaluation.SessionStrategyStore;
+import com.agentcode.evaluation.StrategySnapshot;
 import com.agentcode.instructions.InstructionLoader;
 import com.agentcode.instructions.SystemPromptAssembler;
 import com.agentcode.mcp.McpMergeResult;
@@ -215,7 +220,8 @@ public final class AgentCodeWebServer implements AutoCloseable {
           c.worktreePath = storedPath;
           c.gitBranch = summary.gitBranch(); c.baseCommit = summary.baseCommit();
         }
-        c.messages.add(new ChatMessage.SystemMessage(systemPrompt(c.executionCwd)));
+        bindStrategy(c);
+        c.messages.add(new ChatMessage.SystemMessage(systemPrompt(c)));
         List<ChatMessage> loaded = sessions.load(summary.id());
         c.messages.addAll(loaded);
         for (ChatMessage message : loaded) {
@@ -465,7 +471,8 @@ public final class AgentCodeWebServer implements AutoCloseable {
     }
 
     String id = UUID.randomUUID().toString().substring(0, 8); Conversation c = new Conversation(id); c.title = "新会话";
-    c.messages.add(new ChatMessage.SystemMessage(systemPrompt(c.executionCwd)));
+    bindStrategy(c);
+    c.messages.add(new ChatMessage.SystemMessage(systemPrompt(c)));
     applyStartupModeTo(c);
     conversations.put(id, c); persistMode(c); publish("session_created", id, MAPPER.createObjectNode().put("sessionId", id)); return state().put("active", id);
   }
@@ -563,7 +570,10 @@ public final class AgentCodeWebServer implements AutoCloseable {
       createdWorktree = worktrees.create(id, baseRef, requestedBranch);
       child.executionCwd = createdWorktree.path(); child.worktreePath = createdWorktree.path();
       child.gitBranch = createdWorktree.branch(); child.baseCommit = createdWorktree.head();
-      child.messages.set(0, new ChatMessage.SystemMessage(systemPrompt(child.executionCwd)));
+    }
+    bindStrategy(child);
+    if (!child.messages.isEmpty() && child.messages.getFirst() instanceof ChatMessage.SystemMessage) {
+      child.messages.set(0, new ChatMessage.SystemMessage(systemPrompt(child)));
     }
     // 分叉标记和复制的会话记录一起持久化。系统
     // 提示词在加载时重建，这里故意跳过。
@@ -607,6 +617,10 @@ public final class AgentCodeWebServer implements AutoCloseable {
   private synchronized boolean startTurn(String id, String content) {
     Conversation c = conversation(id); final int turnStartIndex; synchronized (c) { if (c.running) return false; c.awaitingUserQuestion = null; c.cancelRequested = false; turnStartIndex = c.messages.size(); c.running = true; c.turns++; c.messages.add(new ChatMessage.UserMessage(content)); if (c.turns == 1 && !c.titleLocked) { c.title = titleFor(content); try { sessions.rename(id, c.title); } catch (Exception ignored) {} } c.updatedAt = Instant.now(); }
     publish("user_message", id, MAPPER.createObjectNode().put("content", content));
+    if (c.strategy != null) {
+      String turnNotice = c.strategy.noticeForUpcomingTurn().display();
+      if (!turnNotice.isBlank()) publish("strategy_notice", id, MAPPER.createObjectNode().put("text", turnNotice));
+    }
     turns.submit(() -> {
       PermissionManager turnPermissions = permissions.rebind(c.executionCwd, permissionBroker.promptFor(id), c.mode,
           commandApprovalBroker.promptFor(id), c.networkGrants);
@@ -632,6 +646,8 @@ public final class AgentCodeWebServer implements AutoCloseable {
         loop.setPromptAssembler(promptAssembler);
         loop.setRepoMapService(repoMapService);
         loop.setSessionMcpCatalog(mcpCatalog);
+        loop.setSessionStrategyState(c.strategy);
+        loop.setExperienceRecorder(c.experience);
         loop.resetCancellation();
         synchronized (c) {
           c.runningAgentLoop = loop;
@@ -643,7 +659,8 @@ public final class AgentCodeWebServer implements AutoCloseable {
             .map(message -> ((ChatMessage.ToolResultMessage) message).content()).filter(text -> text != null && !text.isBlank())
             .reduce((first, second) -> second).orElse(null); c.savedCount = persist(id, c); c.running = false; c.runningAgentLoop = null; }
         if (c.awaitingUserQuestion != null) publish("user_question", id, MAPPER.createObjectNode().put("question", c.awaitingUserQuestion));
-        ReflectionService.reflectIfNeeded(c.messages, model, c.executionCwd, turnStartIndex, id);
+        var reflection = ReflectionService.reflectTurn(c.messages, model, c.executionCwd, turnStartIndex, id);
+        if (c.experience != null) c.experience.completeTurn(reflection);
         if (loop.isCancelled()) publish("turn_cancelled", id, MAPPER.createObjectNode().put("sessionId", id));
         publish("turn_complete", id, MAPPER.createObjectNode().put("messages", c.messages.size()));
       } catch (Exception e) {
@@ -726,7 +743,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
     ObjectNode metrics=out.putObject("metrics"); int turns=0,toolsCount=0,errors=0,compactions=0,tokens=0; for(Conversation c:conversations.values()){turns+=c.turns;toolsCount+=c.toolCalls;errors+=c.errors;compactions+=c.compactions;tokens+=c.contextTokens;} metrics.put("turns",turns).put("toolCalls",toolsCount).put("errors",errors).put("compactions",compactions).put("contextTokens",tokens); return out;
   }
 
-  private ObjectNode sessionJson(Conversation c, Map<Path, GitWorktreeService.WorktreeInfo> currentWorktrees) { synchronized(c){ ObjectNode n=MAPPER.createObjectNode().put("id",c.id).put("title",c.title).put("running",c.running).put("turns",c.turns).put("toolCalls",c.toolCalls).put("errors",c.errors).put("compactions",c.compactions).put("contextTokens",c.contextTokens).put("messageCount",c.messages.size()).put("updatedAt",c.updatedAt.toString()).put("executionCwd",c.executionCwd.toString()).put("mode",c.mode.current().name()).put("modeLabel",c.mode.current().label()).put("sandboxLabel",SandboxLabels.current()); if(c.awaitingUserQuestion!=null)n.put("awaitingUserQuestion",c.awaitingUserQuestion); if(c.parentSessionId!=null)n.put("parentSessionId",c.parentSessionId); if(c.forkBoundary!=null)n.put("forkBoundary",c.forkBoundary); if(c.worktreePath!=null){n.put("worktreePath",c.worktreePath.toString()).put("gitBranch",c.gitBranch==null?"":c.gitBranch).put("baseCommit",c.baseCommit==null?"":c.baseCommit);var info=currentWorktrees.get(c.worktreePath);n.put("worktreeAvailable",info!=null);if(info!=null)n.put("changedFiles",info.changedFiles()).put("head",info.head());} return n; } }
+  private ObjectNode sessionJson(Conversation c, Map<Path, GitWorktreeService.WorktreeInfo> currentWorktrees) { synchronized(c){ ObjectNode n=MAPPER.createObjectNode().put("id",c.id).put("title",c.title).put("running",c.running).put("turns",c.turns).put("toolCalls",c.toolCalls).put("errors",c.errors).put("compactions",c.compactions).put("contextTokens",c.contextTokens).put("messageCount",c.messages.size()).put("updatedAt",c.updatedAt.toString()).put("executionCwd",c.executionCwd.toString()).put("mode",c.mode.current().name()).put("modeLabel",c.mode.current().label()).put("sandboxLabel",SandboxLabels.current()); if(c.strategy!=null){n.put("strategyIdleNotice",c.strategy.lastIdleNotice()).put("strategyTurnNotice",c.strategy.lastTurnNotice());} if(c.awaitingUserQuestion!=null)n.put("awaitingUserQuestion",c.awaitingUserQuestion); if(c.parentSessionId!=null)n.put("parentSessionId",c.parentSessionId); if(c.forkBoundary!=null)n.put("forkBoundary",c.forkBoundary); if(c.worktreePath!=null){n.put("worktreePath",c.worktreePath.toString()).put("gitBranch",c.gitBranch==null?"":c.gitBranch).put("baseCommit",c.baseCommit==null?"":c.baseCommit);var info=currentWorktrees.get(c.worktreePath);n.put("worktreeAvailable",info!=null);if(info!=null)n.put("changedFiles",info.changedFiles()).put("head",info.head());} return n; } }
 
   private synchronized ObjectNode switchMode(String id, JsonNode body) {
     Conversation c = conversation(id);
@@ -1150,6 +1167,14 @@ public final class AgentCodeWebServer implements AutoCloseable {
         .put("compactions", compactions).put("contextTokens", contextTokens);
     if (errorSeries.isEmpty() && tools > 0) errorSeries.addObject().put("time", Instant.now().toString()).put("rate", 1.0 - (double) toolErrors / tools);
     out.put("seriesAvailable", series.size() > 0);
+    Conversation chainSession = conversation(sessionId);
+    if (chainSession != null && chainSession.experience != null) {
+      boolean inProgress;
+      synchronized (chainSession) { inProgress = chainSession.running; }
+      out.put("experienceChain", chainSession.experience.view(inProgress));
+    } else {
+      out.put("experienceChain", "还没有可查看的记录。请先完成一轮任务。");
+    }
     return out;
   }
 
@@ -1259,13 +1284,25 @@ public final class AgentCodeWebServer implements AutoCloseable {
     return out;
   }
 
-  private String systemPrompt(Path workspace) {
+  private String systemPrompt(Conversation conversation) {
+    Path workspace = conversation == null ? cwd : conversation.executionCwd;
     String permissionSummary = new PermissionManager(workspace).summary();
     PathRuleService.defaultFor(workspace).reload(workspace);
     if (promptAssembler == null) {
       return InstructionLoader.systemPrompt(workspace, permissionSummary);
     }
-    return promptAssembler.assemble(workspace, permissionSummary);
+    StrategySnapshot snapshot = conversation == null || conversation.strategy == null
+        ? StrategySnapshot.NONE
+        : conversation.strategy.nextTurnSnapshot();
+    return promptAssembler.assemble(workspace, permissionSummary, snapshot);
+  }
+
+  private void bindStrategy(Conversation conversation) {
+    if (conversation == null) return;
+    conversation.strategy = SessionStrategyState.load(
+        new SessionStrategyStore(sessions.sessionDirectory()), conversation.id);
+    conversation.experience = new ExperienceRecorder(
+        conversation.id, new ExperienceChainStore(sessions.sessionDirectory()));
   }
 
   private void trace(HttpExchange exchange, String id) throws IOException {
@@ -1331,5 +1368,5 @@ public final class AgentCodeWebServer implements AutoCloseable {
   private static void json(HttpExchange e,JsonNode n)throws IOException{byte[] b=n.toString().getBytes(StandardCharsets.UTF_8);e.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");e.sendResponseHeaders(200,b.length);try(OutputStream o=e.getResponseBody()){o.write(b);}}
   private static void error(HttpExchange e,int status,String message)throws IOException{ObjectNode n=MAPPER.createObjectNode().put("ok",false).put("error",message==null?"error":message);byte[] b=n.toString().getBytes(StandardCharsets.UTF_8);e.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");e.sendResponseHeaders(status,b.length);try(OutputStream o=e.getResponseBody()){o.write(b);}}
   @Override public synchronized void close(){if(server!=null)server.stop(0);permissionBroker.close();reviewBroker.close();planConfirmBroker.close();secretReadBroker.close();commandApprovalBroker.close();turns.shutdownNow();scheduler.shutdownNow();for(OutputStream o:subscribers.keySet()){try{o.close();}catch(Exception ignored){}}subscribers.clear();}
-  private final class Conversation { final String id; final ModeController mode = new ModeController(); final SessionNetworkGrants networkGrants = new SessionNetworkGrants(); final TestRunStore testRunStore = new TestRunStore(); String title = "会话"; String parentSessionId; Integer forkBoundary; Path executionCwd=cwd; Path worktreePath; String gitBranch; String baseCommit; String awaitingUserQuestion; List<ChatMessage> messages=new ArrayList<>(); List<JsonNode> trace=new ArrayList<>(); int savedCount=1,turns,toolCalls,errors,compactions,contextTokens; boolean running,titleLocked,worktreeUnavailable,cancelRequested; volatile AgentLoop runningAgentLoop; Instant updatedAt=Instant.now(); Conversation(String id){this.id=id;} }
+  private final class Conversation { final String id; final ModeController mode = new ModeController(); final SessionNetworkGrants networkGrants = new SessionNetworkGrants(); final TestRunStore testRunStore = new TestRunStore(); String title = "会话"; String parentSessionId; Integer forkBoundary; Path executionCwd=cwd; Path worktreePath; String gitBranch; String baseCommit; String awaitingUserQuestion; List<ChatMessage> messages=new ArrayList<>(); List<JsonNode> trace=new ArrayList<>(); int savedCount=1,turns,toolCalls,errors,compactions,contextTokens; boolean running,titleLocked,worktreeUnavailable,cancelRequested; volatile AgentLoop runningAgentLoop; Instant updatedAt=Instant.now(); SessionStrategyState strategy; ExperienceRecorder experience; Conversation(String id){this.id=id;} }
 }

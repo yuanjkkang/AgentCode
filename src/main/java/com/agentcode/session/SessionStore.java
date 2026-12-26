@@ -298,6 +298,11 @@ public class SessionStore {
     return projectDir().resolve(validateSessionId(sessionId) + ".jsonl");
   }
 
+  /** 会话 jsonl 所在目录。策略和经验链旁路文件与它放在一起。 */
+  public Path sessionDirectory() {
+    return projectDir();
+  }
+
   private static String validateSessionId(String sessionId) {
     if (sessionId == null || !sessionId.matches("[A-Za-z0-9_-]{1,64}")) {
       throw new IllegalArgumentException("Invalid session id");

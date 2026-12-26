@@ -8,6 +8,11 @@ import com.agentcode.core.ChatMessage;
 import com.agentcode.fs.CanonicalPath;
 import com.agentcode.fs.PathRuleService;
 import com.agentcode.git.GitCheckpointService;
+import com.agentcode.evaluation.SessionStrategyState;
+import com.agentcode.evaluation.SessionStrategyStore;
+import com.agentcode.evaluation.StrategySnapshot;
+import com.agentcode.reflection.ExperienceChainStore;
+import com.agentcode.reflection.ExperienceRecorder;
 import com.agentcode.instructions.InstructionLoader;
 import com.agentcode.instructions.SystemPromptAssembler;
 import com.agentcode.mcp.SessionMcpCatalog;
@@ -64,6 +69,8 @@ final class CliSession {
   RepoMapService repoMapService;
   SessionMcpCatalog mcpCatalog;
   TestRunStore testRunStore;
+  SessionStrategyState strategy;
+  ExperienceRecorder experience;
 
   CliSession(Path projectCwd, PermissionManager permissions, AgentLoop loop) {
     this(projectCwd, permissions, loop, null);
@@ -85,7 +92,36 @@ final class CliSession {
     this.savedCount = 1;
     this.pendingUnsavedBeforeTurn = 0;
     this.messages = new ArrayList<>();
+    bindStrategyForCurrentSession();
     this.messages.add(new ChatMessage.SystemMessage(promptFor(projectCwd)));
+  }
+
+  void bindStrategyForCurrentSession() {
+    strategy = SessionStrategyState.load(new SessionStrategyStore(sessions.sessionDirectory()), sessionId);
+    bindExperienceForCurrentSession();
+  }
+
+  void startFreshStrategy() {
+    strategy = SessionStrategyState.load(new SessionStrategyStore(sessions.sessionDirectory()), sessionId);
+    bindExperienceForCurrentSession();
+  }
+
+  void bindExperienceForCurrentSession() {
+    if (quiet) {
+      experience = null;
+      return;
+    }
+    experience = new ExperienceRecorder(sessionId, new ExperienceChainStore(sessions.sessionDirectory()));
+  }
+
+  void rewriteSystemPrompt() {
+    if (messages.isEmpty()) {
+      messages.add(new ChatMessage.SystemMessage(promptFor(workspace)));
+      return;
+    }
+    if (messages.getFirst() instanceof ChatMessage.SystemMessage) {
+      messages.set(0, new ChatMessage.SystemMessage(promptFor(workspace)));
+    }
   }
 
   void cleanupExpiredSessions() {
@@ -125,6 +161,8 @@ final class CliSession {
       sessions.createFork(sessionId, source, messages.size(), source + "_fork", messages, 1);
       restoreMode();
       resetNetworkGrants();
+      startFreshStrategy();
+      rewriteSystemPrompt();
       savedCount = messages.size();
       say("Forked session " + source + " into " + sessionId + ".");
       return;
@@ -150,6 +188,8 @@ final class CliSession {
     messages.addAll(loaded);
     restoreMode();
     resetNetworkGrants();
+    bindStrategyForCurrentSession();
+    rewriteSystemPrompt();
     savedCount = messages.size();
     say("Resumed session " + sessionId + " with " + loaded.size() + " messages.");
   }
@@ -279,7 +319,8 @@ final class CliSession {
   String promptFor(Path cwd) {
     if (promptAssembler == null) return systemPrompt(cwd, permissions);
     PathRuleService.defaultFor(cwd).reload(cwd);
-    return promptAssembler.assemble(cwd, permissions.summary());
+    StrategySnapshot snapshot = strategy == null ? StrategySnapshot.NONE : strategy.nextTurnSnapshot();
+    return promptAssembler.assemble(cwd, permissions.summary(), snapshot);
   }
 
   /**
@@ -312,6 +353,8 @@ final class CliSession {
     loop.setPromptAssembler(promptAssembler);
     loop.setRepoMapService(repoMapService);
     loop.setSessionMcpCatalog(mcpCatalog);
+    loop.setSessionStrategyState(strategy);
+    loop.setExperienceRecorder(experience);
     turns = new CliTurnExecutor(loop);
   }
 

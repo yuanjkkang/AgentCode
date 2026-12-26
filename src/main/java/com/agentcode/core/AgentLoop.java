@@ -1,5 +1,8 @@
 package com.agentcode.core;
 
+import com.agentcode.evaluation.SessionStrategyState;
+import com.agentcode.evaluation.StrategySnapshot;
+import com.agentcode.reflection.ExperienceRecorder;
 import com.agentcode.context.MicroCompactService;
 import com.agentcode.context.CompactService;
 import com.agentcode.context.ContextStats;
@@ -62,6 +65,8 @@ public class AgentLoop {
   private HookService hookService;
   private boolean runStopHook = true;
   private com.agentcode.tool.MediaAttachmentResolver mediaAttachmentResolver;
+  private SessionStrategyState sessionStrategyState;
+  private ExperienceRecorder experienceRecorder;
 
   public AgentLoop(ModelAdapter model, ToolRegistry tools, ToolContext toolContext, int maxSteps) {
     this(model, tools, toolContext, maxSteps, AgentLoopListener.NOOP, DEFAULT_CONTEXT_WINDOW);
@@ -220,6 +225,16 @@ public class AgentLoop {
     this.mcpCatalog = mcpCatalog;
   }
 
+  /** 注入当前会话策略。未注入时保持第五期行为，不改提示。 */
+  public void setSessionStrategyState(SessionStrategyState sessionStrategyState) {
+    this.sessionStrategyState = sessionStrategyState;
+  }
+
+  /** 注入经验链记录器。未注入时保持第五期行为，无头路径不注入。 */
+  public void setExperienceRecorder(ExperienceRecorder experienceRecorder) {
+    this.experienceRecorder = experienceRecorder;
+  }
+
   /** 写文件或跑命令成功后立刻失效摘要，后续请求重新扫描。 */
   private void invalidateRepoMapIfNeeded(String toolName, ToolResult result) {
     if (repoMapService == null || result == null || !result.ok()) return;
@@ -237,7 +252,12 @@ public class AgentLoop {
   private void refreshSystemPrompt(TurnState state) {
     if (promptAssembler == null) return;
     String permissionSummary = toolContext.permissions() == null ? "" : toolContext.permissions().summary();
-    String prompt = promptAssembler.assemble(toolContext.cwd(), permissionSummary);
+    StrategySnapshot snapshot = sessionStrategyState == null
+        ? StrategySnapshot.NONE
+        : sessionStrategyState.turnSnapshot();
+    var assembled = promptAssembler.assembleTurn(toolContext.cwd(), permissionSummary, snapshot);
+    String prompt = assembled.text();
+    if (experienceRecorder != null) experienceRecorder.recordInjected(assembled.bullets());
     if (state.messages.isEmpty() || !(state.messages.getFirst() instanceof ChatMessage.SystemMessage)) {
       state.messages.addFirst(new ChatMessage.SystemMessage(prompt));
       return;
@@ -255,6 +275,8 @@ public class AgentLoop {
     turnStartIndex = messages.size();
     createCheckpointIfConfigured();
     if (testRunStore != null) testRunStore.beginTurn();
+    if (sessionStrategyState != null) sessionStrategyState.beginTurn();
+    if (experienceRecorder != null) experienceRecorder.beginTurn();
     return new TurnState(messages, UUID.randomUUID().toString().substring(0, 8));
   }
 
@@ -283,6 +305,7 @@ public class AgentLoop {
     if (compact.summary() == null) return;
     state.messages = new ArrayList<>(compact.messages());
     listener.onAutoCompact(compact);
+    if (sessionStrategyState != null) sessionStrategyState.recordAutoCompact();
     listener.onContextStats(TokenEstimator.compute(state.messages, contextWindow));
   }
 
@@ -303,11 +326,13 @@ public class AgentLoop {
     }
     if (assistant.kind() == AgentStep.Kind.PROGRESS) {
       listener.onProgressMessage(content);
+      recordExperienceText(content);
       state.messages.add(new ChatMessage.AssistantProgressMessage(content, assistant.usage()));
       state.messages.add(new ChatMessage.UserMessage("Continue from your progress update with the next concrete step."));
       return Optional.empty();
     }
     listener.onAssistantMessage(content);
+    recordExperienceText(content);
     state.messages.add(new ChatMessage.AssistantMessage(content, assistant.usage(), false));
     return Optional.of(finishTurn(state.messages));
   }
@@ -345,15 +370,21 @@ public class AgentLoop {
     if (toolCalls.content() == null || toolCalls.content().isBlank()) return;
     if (toolCalls.contentKind() == AgentStep.ContentKind.PROGRESS) {
       listener.onProgressMessage(toolCalls.content());
+      recordExperienceText(toolCalls.content());
       if (toolCalls.rawContent() == null) {
         state.messages.add(new ChatMessage.AssistantProgressMessage(toolCalls.content(), toolCalls.usage()));
       }
       return;
     }
     listener.onAssistantMessage(toolCalls.content());
+    recordExperienceText(toolCalls.content());
     if (toolCalls.rawContent() == null) {
       state.messages.add(new ChatMessage.AssistantMessage(toolCalls.content(), toolCalls.usage(), false));
     }
+  }
+
+  private void recordExperienceText(String text) {
+    if (experienceRecorder != null) experienceRecorder.recordAssistantText(text);
   }
 
   private ToolBatchResult runToolCalls(TurnState state, AgentStep.ToolCallsStep toolCalls) throws Exception {
@@ -398,6 +429,7 @@ public class AgentLoop {
       }
       invalidateRepoMapIfNeeded(call.toolName(), result);
       listener.onToolResult(call.toolName(), result.output(), !result.ok());
+      if (sessionStrategyState != null) sessionStrategyState.recordToolResult(result.ok());
       notifyTestResultIfRecorded(testsBefore);
       batch.executed.add(new ExecutedToolResult(call, result));
       batch.pendingResults.add(

@@ -42,6 +42,7 @@ class CliCommandsTest {
     assertTrue(text.contains("/compact"));
     assertTrue(text.contains("/exit"));
     assertTrue(text.contains("/model <name>"));
+    assertTrue(text.contains("/experience"));
   }
 
   @Test

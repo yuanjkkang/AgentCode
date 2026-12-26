@@ -30,12 +30,12 @@ AgentCode 的差异化保持不变：Java 21 原生运行时，CLI / TUI / Web �
 | 计划与权限 | 先探索后修改，模式可切换（Claude Code、Codex、Cline） | 已能切换五种模式；只有提交计划后才打开确认界面 |
 | 安全边界 | 忽略规则、敏感文件、命令沙箱（Codex、OpenHands） | 已支持忽略文件、敏感文件拒绝和 macOS 命令沙箱；其他系统标明未隔离 |
 | 上下文 | 仓库地图、指令文件、压缩（Aider 的 repo map） | 已有仓库摘要、`CLAUDE.md` 和 `AGENTS.md`；压缩分三层 |
-| 扩展 | Skills、MCP、Hooks（Claude Code、Cline） | Skills、用户级和项目级 MCP、项目 Hooks 已有 |
+| 扩展 | Skills、MCP、Hooks（Claude Code、Cline） | Skills、用户级和项目级 MCP、项目 Hooks 已有；`agentcode mcp serve` 可对外暴露只读工具 |
 | 会话 | 恢复、分叉、无头执行 | 会话和 Worktree 已有；`-p` 可跑完一轮后退出 |
 | 模型接入 | 至少一种稳定协议；开源对标产品通常可换模型 | 已支持 Anthropic 兼容、OpenAI 兼容和 Mock；未写协议时仍走 Anthropic 兼容 |
 | 多模态读取 | 截图和说明文档能进入本轮 | `read_file` 可读常见图片和 PDF 文本 |
 
-第五期之后，三端主路径已经对齐，也可以换到 OpenAI 兼容协议。下一阶段再让评估影响下一轮、经验引用可追踪，并补上对外 MCP。
+第六期之后，评估能改变下一轮并说明原因，经验链可按轮查看，外部 Agent 也能通过 `mcp serve` 只读接入。
 
 ## 原则
 
@@ -52,13 +52,13 @@ AgentCode 的差异化保持不变：Java 21 原生运行时，CLI / TUI / Web �
 
 ## 当前进展
 
-第五期已收口。产品设计见 [phase5-design.md](phase5-design.md)（0.4 正式稿），技术设计见 [phase5-technical-design.md](phase5-technical-design.md)（0.3 正式稿）。三端失败后能继续，也可以切换 OpenAI 兼容协议。下一步是第六期。
+第六期已收口。产品设计见 [phase6-design.md](phase6-design.md)（0.3 正式稿）。技术设计见 [phase6-technical-design.md](phase6-technical-design.md)（0.6 正式稿）。P5-01、P5-02、P6-02 已完成。
 
 ```mermaid
 flowchart TD
   nowNode[第四期已收口] --> skills[可复用 Skill]
   skills --> phase5[第五期已收口]
-  phase5 --> phase6[第六期 评估经验和对外 MCP]
+  phase5 --> phase6[第六期已收口]
 ```
 
 ## 第一期：把已有闭环接完整
@@ -285,32 +285,32 @@ flowchart TD
 
 ## 第六期：把已有反思和评估用起来，并补齐对外接入
 
-日常主路径稳定之后，再让历史运行改进下一轮，并允许外部 Agent 调用同一套工具。策略变化必须让用户看见原因，避免下一轮突然变严或变啰嗦却不知道为什么。
+日常主路径稳定之后，再让历史运行改进下一轮，并允许外部 Agent 调用同一套工具。策略变化必须让用户看见原因，避免下一轮突然变严或变啰嗦却不知道为什么。产品设计见 [phase6-design.md](phase6-design.md)（0.3 正式稿）。技术设计见 [phase6-technical-design.md](phase6-technical-design.md)（0.6 正式稿）。本期已收口。
 
 ### P5-01 评估结果影响下一轮策略
 
-- 状态：`[ ]`
+- 状态：`[x]`
 - 学习点：评估不只是图表，也可以成为运行时信号。
-- 现状：Web 能看 Token、缓存、工具成功率和经验命中率；这些数字不影响循环。
+- 现状：连续工具失败和自动压缩按会话累计。达到阈值后，空闲界面和下轮提示都会说明原因；策略写入系统提示，不改模式，不跳过审批。`--resume` 保留计数，新会话清零。
 - 完成标准：连续工具失败后，下一轮提示先核对文件和命令输出；压缩频繁时提示用户收窄任务。用户能看到这一轮为什么改变策略。
-- 主要代码：`AgentLoop`、`InstructionLoader`、评估数据
+- 主要代码：`SessionStrategyState`、`AgentLoop`、`SystemPromptAssembler`
 - 说明：原第五期首项。放到日常主路径稳定之后，避免还不能换模型、三端提示不齐时先改循环策略。
 
 ### P5-02 经验引用可追踪
 
-- 状态：`[ ]`
+- 状态：`[x]`
 - 学习点：Bullet 被注入、被引用、被标 helpful / harmful 的完整路径。
-- 现状：提示词会注入 Bullet，反思会改计数；界面上不容易顺着一次任务看到引用链。
+- 现状：交互三端按轮记录实际注入、回答引用和反思计数变化。Web 评估页和 CLI / TUI `/experience` 可查看最近一轮已完成任务。无头不写经验链。
 - 完成标准：一次任务能看到本轮注入了哪些 Bullet、回答引用了哪些、反思如何改计数。
-- 主要代码：`InstructionLoader`、`ReflectionService`、Web 评估页
+- 主要代码：`ExperienceRecorder`、`InstructionLoader`、`ReflectionService`、Web 评估页
 
 ### P6-02 对外 MCP Server
 
-- 状态：`[ ]`
+- 状态：`[x]`
 - 学习点：同一套工具注册表如何被外部 Agent 调用。
-- 现状：AgentCode 只作为 MCP 客户端。
+- 现状：`agentcode mcp serve` 通过 stdio 暴露 7 个只读工具。写文件和跑命令只认已保存允许规则；没有规则就拒绝，不弹审批，也不沿用无控制台自动允许。
 - 完成标准：可以 `agentcode mcp serve` 暴露只读工具；写操作仍受权限约束。
-- 主要代码：`ToolRegistry`、`McpCommand`
+- 主要代码：`McpServeServer`、`ToolRegistry`、`McpCommand`
 
 ## 暂缓
 
@@ -434,3 +434,8 @@ flowchart TD
 - 2026-12-26：确认第五期技术设计 0.3 为正式稿，开始按实现顺序做 P5-03，再做 P6-01。
 - 2026-12-26：第五期收口。P5-03 和 P6-01 已完成。全量 532 项通过。OpenAI 兼容用本地假服务验证协议映射，未跑真实网关。两份项目 Skill 补上“失败说明三端共用、模型协议停在工厂”，不升主版本。
 - 2026-12-26：按明确要求提交可复用 Skill 与第五期代码。
+- 2026-12-26：开始第六期。产品设计草案 `instruction/phase6-design.md` 评审到 0.3，必须改和应该改已清零，待确认。
+- 2026-12-26：确认第六期产品设计 0.3 为正式稿，开始写技术设计。确认前不改业务代码。
+- 2026-12-26：第六期技术设计评审到 0.6，必须改和应该改已清零，待确认。
+- 2026-12-26：确认第六期技术设计 0.6 为正式稿，开始按实现顺序做 P5-01。
+- 2026-12-26：第六期收口。P5-01、P5-02、P6-02 已完成。全量 554 项通过。策略进入系统提示，经验链按轮记录，对外 MCP 失败关闭。代码尚未提交。

@@ -255,6 +255,9 @@ public class AgentCodeCli implements Callable<Integer> {
       session.testRunStore = new com.agentcode.tool.TestRunStore();
       session.rebuildRuntime();
       while (true) {
+        if (session.strategy != null && !session.strategy.noticeForIdle().isBlank()) {
+          System.out.println(session.strategy.noticeForIdle().display());
+        }
         String line = cliInput.readLine("[" + session.mode.current().label() + "] > ");
         if (line == null) break;
         String input = line.trim();
@@ -291,6 +294,10 @@ public class AgentCodeCli implements Callable<Integer> {
 
   static void runUserTurn(CliSession session, String input, CliInput cliInput) throws Exception {
     session.mode.beginTurn();
+    if (session.strategy != null) {
+      String turnNotice = session.strategy.noticeForUpcomingTurn().display();
+      if (!turnNotice.isBlank()) System.out.println(turnNotice);
+    }
     com.agentcode.fs.PathRuleService.defaultFor(session.workspace).reload(session.workspace);
     if (session.permissionPrompt != null) session.permissionPrompt.reset();
     if (session.fileReviewPrompt != null) session.fileReviewPrompt.reset();

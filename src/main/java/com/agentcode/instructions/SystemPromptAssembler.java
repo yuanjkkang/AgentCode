@@ -2,8 +2,11 @@ package com.agentcode.instructions;
 
 import com.agentcode.context.RepoMapService;
 import com.agentcode.context.RepoMapSnapshot;
+import com.agentcode.evaluation.StrategySnapshot;
 import com.agentcode.fs.PathRuleService;
+import com.agentcode.memory.MemoryEntry;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -19,16 +22,46 @@ public final class SystemPromptAssembler {
   }
 
   public String assemble(Path executionCwd, String permissionSummary) {
+    return assemble(executionCwd, permissionSummary, StrategySnapshot.NONE);
+  }
+
+  /** 带上本轮策略快照。旧的两参方法保持第五期行为，不追加策略。 */
+  public String assemble(Path executionCwd, String permissionSummary, StrategySnapshot strategy) {
+    return assembleTurn(executionCwd, permissionSummary, strategy).text();
+  }
+
+  /** 带策略组装，并返回本次实际写入的 Bullet，供经验链记录。 */
+  public AssembledPrompt assembleTurn(Path executionCwd, String permissionSummary, StrategySnapshot strategy) {
     if (executionCwd != null) {
       PathRuleService.defaultFor(executionCwd).reload(executionCwd);
     }
-    String prompt = InstructionLoader.systemPrompt(executionCwd, permissionSummary);
-    if (repoMapService == null || executionCwd == null) return prompt;
-    RepoMapSnapshot snapshot = repoMapService.snapshot(executionCwd);
-    if (snapshot == null || snapshot.failed() || snapshot.text() == null || snapshot.text().isBlank()) {
-      return prompt;
+    InstructionLoader.PromptAssembly loaded = InstructionLoader.assemblePrompt(executionCwd, permissionSummary);
+    String prompt = loaded.text();
+    if (repoMapService != null && executionCwd != null) {
+      RepoMapSnapshot snapshot = repoMapService.snapshot(executionCwd);
+      if (snapshot != null && !snapshot.failed() && snapshot.text() != null && !snapshot.text().isBlank()) {
+        prompt = insertRepoMap(prompt, snapshot);
+      }
     }
-    return insertRepoMap(prompt, snapshot);
+    prompt = appendStrategy(prompt, strategy);
+    List<InjectedBullet> bullets = new ArrayList<>();
+    for (MemoryEntry bullet : loaded.injectedBullets()) {
+      if (bullet == null || bullet.bulletId() == null || bullet.bulletId().isBlank()) continue;
+      bullets.add(new InjectedBullet(bullet.bulletId(), bullet.title() == null ? "" : bullet.title()));
+    }
+    return new AssembledPrompt(prompt, List.copyOf(bullets));
+  }
+
+  /** 本轮提示文本和实际注入的 Bullet。 */
+  public record AssembledPrompt(String text, List<InjectedBullet> bullets) {
+    public AssembledPrompt {
+      text = text == null ? "" : text;
+      bullets = bullets == null ? List.of() : List.copyOf(bullets);
+    }
+  }
+
+  /** 实际写入提示的一条 Bullet。 */
+  public record InjectedBullet(String bulletId, String title) {
   }
 
   /** 摘要放在指令文件之后、技能列表之前。没有技能时，放在经验和待办之前。 */
@@ -45,6 +78,20 @@ public final class SystemPromptAssembler {
         return prompt.substring(0, at) + block + prompt.substring(at);
       }
     }
+    String reminderEnd = "</system-reminder>";
+    int endAt = prompt.lastIndexOf(reminderEnd);
+    if (endAt >= 0) {
+      return prompt.substring(0, endAt) + block + prompt.substring(endAt);
+    }
+    return prompt + "\n\n<system-reminder>" + block + reminderEnd;
+  }
+
+  static String appendStrategy(String prompt, StrategySnapshot strategy) {
+    if (prompt == null) prompt = "";
+    if (strategy == null || strategy.isEmpty() || strategy.promptRequirement().isBlank()) {
+      return prompt;
+    }
+    String block = "\n## Next-turn strategy\n" + strategy.promptRequirement().trim() + "\n";
     String reminderEnd = "</system-reminder>";
     int endAt = prompt.lastIndexOf(reminderEnd);
     if (endAt >= 0) {

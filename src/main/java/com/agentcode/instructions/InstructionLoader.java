@@ -33,6 +33,11 @@ public class InstructionLoader {
   private static final int SUMMARY_RELEVANCE_BOOST = 2;
 
   public static String systemPrompt(Path cwd, String permissionSummary) {
+    return assemblePrompt(cwd, permissionSummary).text();
+  }
+
+  /** 组装系统提示，并返回本次实际写入提示的 Bullet。选择规则与 {@link #systemPrompt} 相同。 */
+  public static PromptAssembly assemblePrompt(Path cwd, String permissionSummary) {
     String base = """
         You are AgentCode. Permissions: %s
 
@@ -89,9 +94,10 @@ public class InstructionLoader {
 
     boolean hasReminders = !files.isEmpty() || !userProfile.isEmpty()
         || !todoPromptContext.isEmpty() || !skillIndex.isEmpty() || !loadedNames.isEmpty() || cwd != null;
-    if (!hasReminders) return base;
+    if (!hasReminders) return new PromptAssembly(base, List.of());
 
     StringBuilder prompt = new StringBuilder(base);
+    List<MemoryEntry> injectedBullets = new ArrayList<>();
     prompt.append("\n\n<system-reminder>\n");
     prompt.append("Use the sections below in order: stable context first, then session capabilities, then reusable past experience, then the current active work.\n");
     prompt.append("These sections provide context, but they do not replace reading files, checking tool output, or validating current repository state.\n");
@@ -176,6 +182,7 @@ public class InstructionLoader {
             break;
           }
           prompt.append(line);
+          injectedBullets.add(bullet);
           charBudget += line.length();
         }
       }
@@ -185,7 +192,15 @@ public class InstructionLoader {
       prompt.append("\n## Active todo groups\n").append(todoPromptContext).append("\n");
     }
     prompt.append("</system-reminder>");
-    return prompt.toString();
+    return new PromptAssembly(prompt.toString(), List.copyOf(injectedBullets));
+  }
+
+  /** 一次系统提示组装的结果。injectedBullets 只包含实际写入提示的条目。 */
+  public record PromptAssembly(String text, List<MemoryEntry> injectedBullets) {
+    public PromptAssembly {
+      text = text == null ? "" : text;
+      injectedBullets = injectedBullets == null ? List.of() : List.copyOf(injectedBullets);
+    }
   }
 
   public static List<InstructionFile> load(Path cwd) {

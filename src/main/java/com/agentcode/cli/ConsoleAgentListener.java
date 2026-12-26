@@ -90,8 +90,9 @@ final class ConsoleAgentListener implements AgentLoopListener {
     var messages = List.copyOf(allMessages);
     CompletableFuture.runAsync(() -> {
       try {
-        ReflectionService.reflectIfNeeded(messages, model, cwd, turnStartIndex)
-            .ifPresent(memory -> System.out.println("[reflection] " + memory.title()));
+        var reflection = ReflectionService.reflectTurn(messages, model, cwd, turnStartIndex, null);
+        reflection.entry().ifPresent(memory -> System.out.println("[reflection] " + memory.title()));
+        if (session.experience != null) session.experience.completeTurn(reflection);
       } catch (Exception error) {
         System.err.println("[reflection] error: " + error.getMessage());
       }

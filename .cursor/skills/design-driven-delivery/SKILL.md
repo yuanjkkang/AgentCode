@@ -91,3 +91,4 @@ description: Guides product iterations in this repository through design gates, 
 
 - 2026-12-26：首次落地 1.0。固定设计门禁、评审闭环、收口和本项目 Skill 持续优化。
 - 2026-12-26：收口检查确认本期可复用经验已写入运行时 Skill：失败说明三端共用，模型协议停在工厂。交付门禁未改，不升主版本。
+- 2026-12-26：第六期收口检查确认运行时 Skill 升到 1.1：策略进入提示、经验链按轮记录、对外 MCP 失败关闭。交付门禁未改。

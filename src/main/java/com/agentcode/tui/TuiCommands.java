@@ -39,6 +39,7 @@ final class TuiCommands {
       return true;
     }
     if (text.equals("/help")) { app.addEntry(assistant(app.nextEntryId(), helpText())); return true; }
+    if (text.equals("/experience")) { app.addEntry(assistant(app.nextEntryId(), app.experienceView())); return true; }
     if (text.equals("/tools")) { app.addEntry(assistant(app.nextEntryId(), toolsText(app))); return true; }
     if (text.equals("/skills")) { app.addEntry(assistant(app.nextEntryId(), skillsText(app))); return true; }
     if (text.equals("/sessions")) { app.addEntry(assistant(app.nextEntryId(), sessionsText(app))); return true; }

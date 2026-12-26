@@ -163,6 +163,16 @@ public class PermissionManager {
   }
 
   /**
+   * 只读判断当前命令是否已有保存的允许规则。不询问、不改本轮状态。
+   * 对外 MCP 必须先走这里，不能进入 {@link #authorizeCommand} 的非高风险直接执行分支。
+   */
+  public boolean hasSavedCommandAllow(String command, List<String> args) {
+    String signature = String.join(" ", prepend(command, args));
+    return allowedCommands.contains(signature)
+        || matchesToolRule("Bash", signature, allowedCommandRules);
+  }
+
+  /**
    * 只判断模式是否允许、命令是否已被记住拒绝。
    * 真正的命令确认、网络授权和外部路径授权走 {@link #authorizeCommand}。
    */

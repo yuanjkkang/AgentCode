@@ -5,6 +5,8 @@ import com.agentcode.command.SlashCommand;
 import com.agentcode.config.ConfigLoader;
 import com.agentcode.config.RuntimeConfig;
 import com.agentcode.context.CompactService;
+import com.agentcode.reflection.ExperienceChainStore;
+import com.agentcode.reflection.ExperienceRecorder;
 import com.agentcode.reflection.ReflectionService;
 import com.agentcode.context.ContextStats;
 import com.agentcode.context.TokenEstimator;
@@ -12,6 +14,9 @@ import com.agentcode.core.AgentLoop;
 import com.agentcode.core.AgentLoopListener;
 import com.agentcode.core.ChatMessage;
 import com.agentcode.context.RepoMapService;
+import com.agentcode.evaluation.SessionStrategyState;
+import com.agentcode.evaluation.SessionStrategyStore;
+import com.agentcode.evaluation.StrategySnapshot;
 import com.agentcode.instructions.InstructionLoader;
 import com.agentcode.instructions.SystemPromptAssembler;
 import com.agentcode.mcp.SessionMcpCatalog;
@@ -176,6 +181,8 @@ public class TuiApp {
      * 压缩完成后短暂显示在状态区的提示，例如节省了多少 token。
      */
     String compactNotification;
+    SessionStrategyState strategy;
+    ExperienceRecorder experience;
     /**
      * 输入历史文件，位于用户主目录下的 history.jsonl。
      */
@@ -710,6 +717,7 @@ public class TuiApp {
             configureExecutionWorkspace(projectCwd);
             sessions = new SessionStore(projectCwd);
             sessionId = UUID.randomUUID().toString().substring(0, 8);
+            bindStrategyForCurrentSession();
             // 系统提示算作已保存的第一条，后续只追加用户和助手消息。
             savedCount = 1;
             messages.add(new ChatMessage.SystemMessage(systemPrompt()));
@@ -1309,6 +1317,12 @@ public class TuiApp {
         render();
 
         messages.add(new ChatMessage.UserMessage(text));
+        if (strategy != null) {
+            String turnNotice = strategy.noticeForUpcomingTurn().display();
+            if (!turnNotice.isBlank()) {
+                addEntry(new TranscriptEntry.Assistant(nextEntryId++, turnNotice));
+            }
+        }
         loop.resetCancellation();
 
         agentFuture = CompletableFuture.runAsync(() -> {
@@ -1732,7 +1746,31 @@ public class TuiApp {
             return InstructionLoader.systemPrompt(cwd, permissions.summary());
         }
         PathRuleService.defaultFor(cwd).reload(cwd);
-        return promptAssembler.assemble(cwd, permissions.summary());
+        StrategySnapshot snapshot = strategy == null ? StrategySnapshot.NONE : strategy.nextTurnSnapshot();
+        return promptAssembler.assemble(cwd, permissions.summary(), snapshot);
+    }
+
+    void bindStrategyForCurrentSession() {
+        if (sessions == null || sessionId == null) {
+            strategy = SessionStrategyState.inMemory(sessionId == null ? "memory" : sessionId);
+            return;
+        }
+        strategy = SessionStrategyState.load(new SessionStrategyStore(sessions.sessionDirectory()), sessionId);
+        experience = new ExperienceRecorder(sessionId, new ExperienceChainStore(sessions.sessionDirectory()));
+        if (loop != null) {
+            loop.setSessionStrategyState(strategy);
+            loop.setExperienceRecorder(experience);
+        }
+    }
+
+    String strategyIdleNotice() {
+        if (isBusy() || strategy == null) return "";
+        return strategy.noticeForIdle().display();
+    }
+
+    String experienceView() {
+        if (experience == null) return "还没有可查看的记录。请先完成一轮任务。";
+        return experience.view(isBusy());
     }
 
     /**
@@ -1802,6 +1840,7 @@ public class TuiApp {
         networkGrants = new SessionNetworkGrants();
         configureExecutionWorkspace(projectCwd);
         sessionId = UUID.randomUUID().toString().substring(0, 8);
+        bindStrategyForCurrentSession();
         messages.clear();
         messages.add(new ChatMessage.SystemMessage(systemPrompt()));
         savedCount = 1;
@@ -1907,6 +1946,7 @@ public class TuiApp {
                 networkGrants = new SessionNetworkGrants();
                 switchToSessionWorkspace(target);
                 sessionId = target;
+                bindStrategyForCurrentSession();
                 messages.clear();
                 messages.add(new ChatMessage.SystemMessage(systemPrompt()));
                 messages.addAll(loaded);
@@ -2139,10 +2179,12 @@ public class TuiApp {
             var messages = List.copyOf(allMessages);
             CompletableFuture.runAsync(() -> {
                 try {
-                    ReflectionService.reflectIfNeeded(messages, model, cwd, turnStartIndex).ifPresent(memory -> {
+                    var reflection = ReflectionService.reflectTurn(messages, model, cwd, turnStartIndex, null);
+                    reflection.entry().ifPresent(memory -> {
                         addEntry(new TranscriptEntry.Assistant(nextEntryId++,
                                 "[reflection] saved: " + memory.title()));
                     });
+                    if (experience != null) experience.completeTurn(reflection);
                 } catch (Exception e) {
                     System.err.println("[reflection] error: " + e.getMessage());
                 }
@@ -2514,6 +2556,7 @@ public class TuiApp {
                 networkGrants = new SessionNetworkGrants();
                 switchToSessionWorkspace(target);
                 sessionId = target;
+                bindStrategyForCurrentSession();
                 messages.clear();
                 messages.add(new ChatMessage.SystemMessage(systemPrompt()));
                 messages.addAll(loaded);
@@ -2553,6 +2596,7 @@ public class TuiApp {
         configureExecutionWorkspace(projectCwd);
         if (sessions == null) sessions = new SessionStore(projectCwd);
         if (sessionId == null) sessionId = UUID.randomUUID().toString().substring(0, 8);
+        if (strategy == null) bindStrategyForCurrentSession();
         if (messages.isEmpty()) {
             messages.add(new ChatMessage.SystemMessage(systemPrompt()));
             savedCount = 1;
@@ -2647,6 +2691,8 @@ public class TuiApp {
         created.setPromptAssembler(promptAssembler);
         created.setRepoMapService(repoMapService);
         created.setSessionMcpCatalog(mcpCatalog);
+        created.setSessionStrategyState(strategy);
+        created.setExperienceRecorder(experience);
         return created;
     }
 
@@ -2662,6 +2708,7 @@ public class TuiApp {
                 networkGrants = new SessionNetworkGrants();
                 configureExecutionWorkspace(cwd == null ? projectCwd : cwd);
                 sessionId = target;
+                bindStrategyForCurrentSession();
                 messages.clear();
                 messages.add(new ChatMessage.SystemMessage(systemPrompt()));
                 messages.addAll(loaded);

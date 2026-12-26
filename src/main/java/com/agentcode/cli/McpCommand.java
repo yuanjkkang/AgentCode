@@ -5,15 +5,39 @@ import java.util.List;
 import java.util.concurrent.Callable;
 import picocli.CommandLine;
 
-@CommandLine.Command(name = "mcp", description = "Manage MCP server config", subcommands = {
+@CommandLine.Command(name = "mcp", mixinStandardHelpOptions = true, description = "Manage MCP server config", subcommands = {
     McpCommand.ListCmd.class,
     McpCommand.AddCmd.class,
     McpCommand.LoginCmd.class,
     McpCommand.LogoutCmd.class,
-    McpCommand.RemoveCmd.class
+    McpCommand.RemoveCmd.class,
+    McpCommand.ServeCmd.class
 })
 public class McpCommand implements Runnable {
+  @CommandLine.ParentCommand AgentCodeCli root;
+
   @Override public void run() { CommandLine.usage(this, System.out); }
+
+  @CommandLine.Command(name = "serve", description = "Serve read-only MCP tools over stdio")
+  static class ServeCmd implements Callable<Integer> {
+    @CommandLine.ParentCommand McpCommand parent;
+
+    @CommandLine.Option(names = "--cwd", description = "Project directory (default: parent --cwd or current dir)")
+    String cwd;
+
+    @Override public Integer call() {
+      try {
+        String parentCwd = parent == null || parent.root == null ? null : parent.root.cwdOverride;
+        var workspace = com.agentcode.mcp.McpServeLaunch.resolveWorkingDirectory(cwd, parentCwd);
+        var server = new com.agentcode.mcp.McpServeServer(workspace);
+        server.serve(System.in, System.out);
+        return 0;
+      } catch (Exception error) {
+        System.err.println(error.getMessage() == null ? error.toString() : error.getMessage());
+        return 1;
+      }
+    }
+  }
 
   @CommandLine.Command(name = "list")
   static class ListCmd implements Callable<Integer> {

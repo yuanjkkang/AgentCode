@@ -76,6 +76,7 @@ final class HeadlessRunner {
     TestRunStore tests = new TestRunStore();
     CliSession session = new CliSession(runtime.cwd(), runtime.permissions(), null, runtime.promptAssembler());
     session.quiet = true;
+    session.experience = null;
     session.cleanupExpiredSessions();
     try {
       session.resumeOrFork(resumeTarget, forkTarget, true);
@@ -147,8 +148,13 @@ final class HeadlessRunner {
     session.loop.setPromptAssembler(runtime.promptAssembler());
     session.loop.setRepoMapService(runtime.repoMapService());
     session.loop.setSessionMcpCatalog(runtime.mcpCatalog());
+    session.loop.setSessionStrategyState(session.strategy);
 
     err.println("sessionId: " + session.sessionId);
+    if (resumeTarget != null && !resumeTarget.isBlank() && session.strategy != null) {
+      String turnNotice = session.strategy.noticeForUpcomingTurn().display();
+      if (!turnNotice.isBlank()) err.println(turnNotice);
+    }
     session.mode.beginTurn();
     session.messages.add(new ChatMessage.UserMessage(parsed.task()));
     int exitCode = HeadlessExit.OK.code();

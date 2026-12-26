@@ -72,17 +72,26 @@ public final class ReflectionService {
   /** 提供 session id 时，把 Web/会话级反思与项目级经验分开存储。 */
   public static Optional<MemoryEntry> reflectIfNeeded(
       List<ChatMessage> messages, ModelAdapter model, Path cwd, int turnStartIndex, String sessionId) {
+    return reflectTurn(messages, model, cwd, turnStartIndex, sessionId).entry();
+  }
 
-    if (model == null || messages == null || messages.isEmpty()) return Optional.empty();
+  /**
+   * 回合后反思，并返回本轮实际改动的 helpful / harmful。
+   * 旧的 {@link #reflectIfNeeded} 继续只返回反思条目。
+   */
+  public static ReflectionTurnResult reflectTurn(
+      List<ChatMessage> messages, ModelAdapter model, Path cwd, int turnStartIndex, String sessionId) {
+
+    if (model == null || messages == null || messages.isEmpty()) return ReflectionTurnResult.none();
 
     ReflectionTrigger trigger = detectTrigger(messages, turnStartIndex);
-    if (trigger == ReflectionTrigger.NONE) return Optional.empty();
+    if (trigger == ReflectionTrigger.NONE) return ReflectionTurnResult.none();
 
     Set<String> citedBullets = extractCitations(messages);
     Set<String> promptBullets = extractPromptBullets(messages);
 
     String reflection = generateReflection(model, messages, trigger, citedBullets, promptBullets);
-    if (reflection == null || reflection.isBlank()) return Optional.empty();
+    if (reflection == null || reflection.isBlank()) return ReflectionTurnResult.none();
 
     // 按项目存储：反思和要点放在 <project>/.agentcode/
     // 普通记忆仍放在 ~/.agentcode/memory/
@@ -122,18 +131,33 @@ public final class ReflectionService {
     }
 
     Map<String, String> bulletTags = parseBulletTags(reflection);
-    if (!bulletTags.isEmpty()) {
-      applyBulletTags(bulletMemory, bulletTags);
-    } else if (citedBullets.size() == 1) {
+    if (bulletTags.isEmpty() && citedBullets.size() == 1) {
       // 回退：仅当只引用了一条要点时，才根据触发原因推断
       String id = citedBullets.iterator().next();
       String tag = (trigger == ReflectionTrigger.TOOL_ERROR
           || trigger == ReflectionTrigger.USER_DISSATISFACTION) ? "harmful" : "helpful";
-      applyBulletTags(bulletMemory, Map.of(id, tag));
+      bulletTags = Map.of(id, tag);
     }
+    List<ExperienceChain.CountChange> changes = applyBulletTagsAndCollect(bulletMemory, bulletTags);
     // 如果引用了多条要点但模型没有标注，就跳过，猜测风险太高
 
-    return Optional.of(entry);
+    return new ReflectionTurnResult(true, Optional.of(entry), changes);
+  }
+
+  /** 本轮反思结果。未触发时 reflected 为 false，计数变化为空。 */
+  public record ReflectionTurnResult(
+      boolean reflected,
+      Optional<MemoryEntry> entry,
+      List<ExperienceChain.CountChange> countChanges
+  ) {
+    public ReflectionTurnResult {
+      entry = entry == null ? Optional.empty() : entry;
+      countChanges = countChanges == null ? List.of() : List.copyOf(countChanges);
+    }
+
+    public static ReflectionTurnResult none() {
+      return new ReflectionTurnResult(false, Optional.empty(), List.of());
+    }
   }
 
   public enum ReflectionTrigger {
@@ -328,15 +352,30 @@ public final class ReflectionService {
   }
 
   private static void applyBulletTags(MemoryManager memory, Map<String, String> tags) {
+    applyBulletTagsAndCollect(memory, tags);
+  }
+
+  private static List<ExperienceChain.CountChange> applyBulletTagsAndCollect(
+      MemoryManager memory, Map<String, String> tags) {
+    List<ExperienceChain.CountChange> changes = new ArrayList<>();
+    if (tags == null || tags.isEmpty()) return changes;
     for (var entry : tags.entrySet()) {
       String id = entry.getKey();
       String tag = entry.getValue();
+      boolean updated = false;
       if ("helpful".equals(tag)) {
-        memory.incrementCounters(id, 1, 0);
+        updated = memory.incrementCounters(id, 1, 0);
       } else if ("harmful".equals(tag)) {
-        memory.incrementCounters(id, 0, 1);
+        updated = memory.incrementCounters(id, 0, 1);
       }
+      if (!updated) continue;
+      memory.list().stream()
+          .filter(item -> id.equals(item.bulletId()) && item.isBullet())
+          .findFirst()
+          .ifPresent(item -> changes.add(new ExperienceChain.CountChange(
+              id, tag, item.helpfulCount(), item.harmfulCount())));
     }
+    return changes;
   }
 
   private static String truncate(String text, int maxLen) {

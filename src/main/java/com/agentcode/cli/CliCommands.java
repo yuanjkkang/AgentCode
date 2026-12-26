@@ -84,6 +84,12 @@ final class CliCommands {
       System.out.println(SlashCommandCatalog.cliHelpText());
       return Outcome.of(Result.HANDLED);
     }
+    if ("/experience".equals(input)) {
+      System.out.println(session.experience == null
+          ? "还没有可查看的记录。请先完成一轮任务。"
+          : session.experience.view(false));
+      return Outcome.of(Result.HANDLED);
+    }
     if ("/tools".equals(input)) {
       tools.list().forEach(tool -> System.out.println(tool.name() + ": " + tool.description()));
       if (catalog != null) {
@@ -261,6 +267,8 @@ final class CliCommands {
     session.pendingUnsavedBeforeTurn = 0;
     session.mode.restore(com.agentcode.mode.AgentMode.ASK, com.agentcode.mode.AgentMode.ASK);
     session.resetNetworkGrants();
+    session.startFreshStrategy();
+    session.rewriteSystemPrompt();
     System.out.println("Started session " + session.sessionId);
   }
 
@@ -284,6 +292,11 @@ final class CliCommands {
     session.pendingUnsavedBeforeTurn = 0;
     session.restoreMode();
     session.resetNetworkGrants();
+    session.bindStrategyForCurrentSession();
+    session.rewriteSystemPrompt();
+    if (session.strategy != null && !session.strategy.noticeForIdle().isBlank()) {
+      System.out.println(session.strategy.noticeForIdle().display());
+    }
     System.out.println("Resumed session " + session.sessionId + " with " + loaded.size() + " messages.");
   }
 
@@ -295,6 +308,8 @@ final class CliCommands {
         session.messages, 1);
     session.restoreMode();
     session.resetNetworkGrants();
+    session.startFreshStrategy();
+    session.rewriteSystemPrompt();
     session.savedCount = session.messages.size();
     System.out.println("Forked current transcript into session " + session.sessionId);
   }

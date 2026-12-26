@@ -63,6 +63,32 @@ class SystemPromptAssemblerTest {
   }
 
   @Test
+  void assembleAppendsNextTurnStrategyWhenSnapshotIsActive() throws Exception {
+    String previousHome = System.getProperty("agentcode.home");
+    String previousUserHome = System.getProperty("user.home");
+    Path userHome = Files.createTempDirectory("agentcode-asm-strategy-user");
+    Path codeautoHome = Files.createTempDirectory("agentcode-asm-strategy-home");
+    Path project = Files.createTempDirectory("agentcode-asm-strategy-project");
+    try {
+      System.setProperty("user.home", userHome.toString());
+      System.setProperty("agentcode.home", codeautoHome.toString());
+      var assembler = new SystemPromptAssembler(new RepoMapService());
+
+      String plain = assembler.assemble(project, "ok");
+      String withStrategy = assembler.assemble(project, "ok",
+          new com.agentcode.evaluation.StrategySnapshot(true, true));
+
+      assertFalse(plain.contains("Next-turn strategy"));
+      assertTrue(withStrategy.contains("## Next-turn strategy"), withStrategy);
+      assertTrue(withStrategy.contains("先核对相关文件和最近命令输出"), withStrategy);
+      assertTrue(withStrategy.contains("建议收窄当前任务"), withStrategy);
+    } finally {
+      restore("agentcode.home", previousHome);
+      restore("user.home", previousUserHome);
+    }
+  }
+
+  @Test
   void assembleOmitsProjectInstructionsWhenIgnoreFileIsInvalid() throws Exception {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");

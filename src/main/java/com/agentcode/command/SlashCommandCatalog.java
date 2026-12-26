@@ -21,6 +21,7 @@ public final class SlashCommandCatalog {
       command("/protocol", "Show or switch model protocol"),
       command("/mcp", "Show MCP server and tool status"),
       command("/memory", "List, add, or delete persistent memories"),
+      command("/experience", "Show the last completed turn experience chain"),
       command("/todo", "List grouped todo tasks, or add, update, or delete them"),
       command("/new", "Start a new session"),
       command("/resume", "Load a saved session"),
