@@ -2,6 +2,7 @@ package com.agentcode.cli;
 
 import com.agentcode.core.AgentLoopListener;
 import com.agentcode.tool.TestRunResult;
+import com.agentcode.tool.VerificationOutcome;
 import java.io.PrintStream;
 
 /** 无头观察者：进度写到标准错误，不把流式正文打到标准输出。 */
@@ -33,6 +34,17 @@ final class HeadlessAgentListener implements AgentLoopListener {
     if (isError && output != null && !output.isBlank()) {
       err.println(output);
     }
+  }
+
+  @Override
+  public void onVerifyStart(String command) {
+    err.println("[verify] 正在验证：" + (command == null ? "" : command));
+  }
+
+  @Override
+  public void onVerifyResult(VerificationOutcome outcome) {
+    if (outcome == null) return;
+    err.println(outcome.display());
   }
 
   @Override

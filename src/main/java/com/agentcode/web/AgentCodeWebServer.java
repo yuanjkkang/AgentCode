@@ -648,6 +648,8 @@ public final class AgentCodeWebServer implements AutoCloseable {
         loop.setSessionMcpCatalog(mcpCatalog);
         loop.setSessionStrategyState(c.strategy);
         loop.setExperienceRecorder(c.experience);
+        loop.setVerifyAfterEdit(true);
+        loop.setSessionEditTracker(c.editTracker);
         loop.resetCancellation();
         synchronized (c) {
           c.runningAgentLoop = loop;
@@ -711,6 +713,8 @@ public final class AgentCodeWebServer implements AutoCloseable {
       public void onToolStart(String name, JsonNode input) { Conversation c=conversation(id); if(c!=null)c.toolCalls++; publish("tool_start", id, MAPPER.createObjectNode().put("name", name).set("input", input)); }
       public void onToolResult(String name, String output, boolean error) { if(error){Conversation c=conversation(id);if(c!=null)c.errors++;} publish("tool_result", id, MAPPER.createObjectNode().put("name", name).put("error", error).put("output", truncate(output, 12000))); }
       public void onTestResult(TestRunResult result) { if(result==null)return; publish("test_result", id, MAPPER.createObjectNode().put("command", result.command()).put("passed", result.passed()).put("exitCode", result.exitCode()).put("summary", result.summary()).put("display", result.displayLine())); }
+      public void onVerifyStart(String command) { publish("verify_start", id, MAPPER.createObjectNode().put("command", command == null ? "" : command).put("content", "正在验证：" + (command == null ? "" : command))); }
+      public void onVerifyResult(com.agentcode.tool.VerificationOutcome outcome) { if(outcome==null)return; publish("verify_result", id, MAPPER.createObjectNode().put("status", outcome.status().name()).put("command", outcome.command()).put("summary", outcome.summary()).put("reason", outcome.reason()).put("nextStep", outcome.nextStep()).put("display", outcome.display()).put("content", outcome.display())); }
       public void onExploreStart(String goal) { publish("explore_start", id, MAPPER.createObjectNode().put("goal", goal == null ? "" : goal).put("content", "只读探索已开始")); }
       public void onExploreEnd(String summary) { publish("explore_end", id, MAPPER.createObjectNode().put("content", summary == null ? "" : summary)); }
       public void onAutoCompact(com.agentcode.context.CompactService.CompactResult result) { Conversation c=conversation(id);if(c!=null)c.compactions++; publish("compaction", id, MAPPER.createObjectNode().put("before", result.tokensBefore()).put("after", result.tokensAfter())); }
@@ -1294,7 +1298,9 @@ public final class AgentCodeWebServer implements AutoCloseable {
     StrategySnapshot snapshot = conversation == null || conversation.strategy == null
         ? StrategySnapshot.NONE
         : conversation.strategy.nextTurnSnapshot();
-    return promptAssembler.assemble(workspace, permissionSummary, snapshot);
+    var hint = new com.agentcode.context.RepoMapRankHint("",
+        conversation == null || conversation.editTracker == null ? java.util.List.of() : conversation.editTracker.paths());
+    return promptAssembler.assemble(workspace, permissionSummary, snapshot, hint);
   }
 
   private void bindStrategy(Conversation conversation) {
@@ -1303,6 +1309,8 @@ public final class AgentCodeWebServer implements AutoCloseable {
         new SessionStrategyStore(sessions.sessionDirectory()), conversation.id);
     conversation.experience = new ExperienceRecorder(
         conversation.id, new ExperienceChainStore(sessions.sessionDirectory()));
+    conversation.editTracker = com.agentcode.tool.SessionEditTracker.load(
+        sessions.sessionDirectory(), conversation.id);
   }
 
   private void trace(HttpExchange exchange, String id) throws IOException {
@@ -1368,5 +1376,5 @@ public final class AgentCodeWebServer implements AutoCloseable {
   private static void json(HttpExchange e,JsonNode n)throws IOException{byte[] b=n.toString().getBytes(StandardCharsets.UTF_8);e.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");e.sendResponseHeaders(200,b.length);try(OutputStream o=e.getResponseBody()){o.write(b);}}
   private static void error(HttpExchange e,int status,String message)throws IOException{ObjectNode n=MAPPER.createObjectNode().put("ok",false).put("error",message==null?"error":message);byte[] b=n.toString().getBytes(StandardCharsets.UTF_8);e.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");e.sendResponseHeaders(status,b.length);try(OutputStream o=e.getResponseBody()){o.write(b);}}
   @Override public synchronized void close(){if(server!=null)server.stop(0);permissionBroker.close();reviewBroker.close();planConfirmBroker.close();secretReadBroker.close();commandApprovalBroker.close();turns.shutdownNow();scheduler.shutdownNow();for(OutputStream o:subscribers.keySet()){try{o.close();}catch(Exception ignored){}}subscribers.clear();}
-  private final class Conversation { final String id; final ModeController mode = new ModeController(); final SessionNetworkGrants networkGrants = new SessionNetworkGrants(); final TestRunStore testRunStore = new TestRunStore(); String title = "会话"; String parentSessionId; Integer forkBoundary; Path executionCwd=cwd; Path worktreePath; String gitBranch; String baseCommit; String awaitingUserQuestion; List<ChatMessage> messages=new ArrayList<>(); List<JsonNode> trace=new ArrayList<>(); int savedCount=1,turns,toolCalls,errors,compactions,contextTokens; boolean running,titleLocked,worktreeUnavailable,cancelRequested; volatile AgentLoop runningAgentLoop; Instant updatedAt=Instant.now(); SessionStrategyState strategy; ExperienceRecorder experience; Conversation(String id){this.id=id;} }
+  private final class Conversation { final String id; final ModeController mode = new ModeController(); final SessionNetworkGrants networkGrants = new SessionNetworkGrants(); final TestRunStore testRunStore = new TestRunStore(); String title = "会话"; String parentSessionId; Integer forkBoundary; Path executionCwd=cwd; Path worktreePath; String gitBranch; String baseCommit; String awaitingUserQuestion; List<ChatMessage> messages=new ArrayList<>(); List<JsonNode> trace=new ArrayList<>(); int savedCount=1,turns,toolCalls,errors,compactions,contextTokens; boolean running,titleLocked,worktreeUnavailable,cancelRequested; volatile AgentLoop runningAgentLoop; Instant updatedAt=Instant.now(); SessionStrategyState strategy; ExperienceRecorder experience; com.agentcode.tool.SessionEditTracker editTracker; Conversation(String id){this.id=id;} }
 }

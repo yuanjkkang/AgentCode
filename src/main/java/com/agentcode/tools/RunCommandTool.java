@@ -145,7 +145,7 @@ public class RunCommandTool implements ToolDefinition {
       ForegroundOutcome outcome
   ) {
     TestRunStore store = context.testRunStore();
-    if (store != null && outcome.completed()
+    if (store != null && outcome.completed() && !outcome.timedOut()
         && TestCommandDetector.detect(parts.getFirst(), parts.subList(1, parts.size()))) {
       boolean passed = outcome.result().ok();
       store.record(new TestRunResult(
@@ -213,8 +213,8 @@ public class RunCommandTool implements ToolDefinition {
       process.descendants().forEach(ProcessHandle::destroyForcibly);
       process.destroyForcibly();
       closeQuietly(process.getInputStream());
-      return ForegroundOutcome.completed(
-          ToolResult.error("Command timed out after " + timeoutSec + "s: " + command), 1);
+      return ForegroundOutcome.timedOut(
+          ToolResult.error("Command timed out after " + timeoutSec + "s: " + command));
     }
     String output;
     try {
@@ -229,13 +229,17 @@ public class RunCommandTool implements ToolDefinition {
     return ForegroundOutcome.completed(new ToolResult(exitCode == 0, output, false), exitCode);
   }
 
-  private record ForegroundOutcome(ToolResult result, int exitCode, boolean completed) {
+  private record ForegroundOutcome(ToolResult result, int exitCode, boolean completed, boolean timedOut) {
     static ForegroundOutcome completed(ToolResult result, int exitCode) {
-      return new ForegroundOutcome(result, exitCode, true);
+      return new ForegroundOutcome(result, exitCode, true, false);
+    }
+
+    static ForegroundOutcome timedOut(ToolResult result) {
+      return new ForegroundOutcome(result, 1, true, true);
     }
 
     static ForegroundOutcome notStarted(ToolResult result) {
-      return new ForegroundOutcome(result, -1, false);
+      return new ForegroundOutcome(result, -1, false, false);
     }
   }
 

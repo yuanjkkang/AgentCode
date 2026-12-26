@@ -149,6 +149,8 @@ final class HeadlessRunner {
     session.loop.setRepoMapService(runtime.repoMapService());
     session.loop.setSessionMcpCatalog(runtime.mcpCatalog());
     session.loop.setSessionStrategyState(session.strategy);
+    session.loop.setVerifyAfterEdit(true);
+    session.loop.setSessionEditTracker(session.editTracker);
 
     err.println("sessionId: " + session.sessionId);
     if (resumeTarget != null && !resumeTarget.isBlank() && session.strategy != null) {

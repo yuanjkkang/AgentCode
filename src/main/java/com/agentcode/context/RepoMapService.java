@@ -26,6 +26,7 @@ import java.util.regex.Pattern;
 public final class RepoMapService {
   static final int TOKEN_BUDGET = 2000;
   static final String TRUNCATED_MARK = "[repo map truncated]";
+  static final String TASK_TRIM_MARK = "已按当前任务裁剪";
   private static final Set<String> SOURCE_SUFFIXES = Set.of(
       ".java", ".kt", ".kts", ".py", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs", ".c", ".h", ".cc",
       ".cpp", ".hpp", ".cs", ".rb", ".php", ".swift", ".scala");
@@ -43,7 +44,12 @@ public final class RepoMapService {
   private final Set<Path> invalidated = ConcurrentHashMap.newKeySet();
 
   public RepoMapSnapshot snapshot(Path executionCwd) {
+    return snapshot(executionCwd, RepoMapRankHint.NONE);
+  }
+
+  public RepoMapSnapshot snapshot(Path executionCwd, RepoMapRankHint hint) {
     if (executionCwd == null) return new RepoMapSnapshot("", false, false);
+    RepoMapRankHint rankHint = hint == null ? RepoMapRankHint.NONE : hint;
     try {
       Path root = CanonicalPath.resolve(executionCwd);
       PathRuleService rules = PathRuleService.defaultFor(root);
@@ -54,11 +60,12 @@ public final class RepoMapService {
       List<SourceFile> files = scan(root, rules);
       String fingerprint = fingerprint(files);
       CachedMap cached = cache.get(root);
-      if (cached != null && !invalidated.contains(root) && fingerprint.equals(cached.fingerprint())) {
+      if (cached != null && !invalidated.contains(root) && fingerprint.equals(cached.fingerprint())
+          && rankHint.equals(cached.hint())) {
         return cached.snapshot();
       }
-      RepoMapSnapshot built = build(files);
-      cache.put(root, new CachedMap(fingerprint, built));
+      RepoMapSnapshot built = build(files, rankHint);
+      cache.put(root, new CachedMap(fingerprint, rankHint, built));
       invalidated.remove(root);
       return built;
     } catch (Exception error) {
@@ -129,17 +136,56 @@ public final class RepoMapService {
     return HexFormat.of().formatHex(digest.digest());
   }
 
-  private static RepoMapSnapshot build(List<SourceFile> files) {
+  private static RepoMapSnapshot build(List<SourceFile> files, RepoMapRankHint hint) {
     String detailed = render(files, true);
     if (TokenEstimator.estimateText(detailed) <= TOKEN_BUDGET) {
       return new RepoMapSnapshot(detailed, false, false);
     }
-    String compact = render(files, false);
+    List<SourceFile> ordered = rank(files, hint);
+    boolean taskTrimmed = !hint.isEmpty() && !ordered.equals(files);
+    String compact = render(ordered, false);
+    String suffix = TRUNCATED_MARK + (taskTrimmed ? "\n" + TASK_TRIM_MARK : "");
     if (TokenEstimator.estimateText(compact) <= TOKEN_BUDGET) {
-      return new RepoMapSnapshot(compact + "\n" + TRUNCATED_MARK, true, false);
+      return new RepoMapSnapshot(compact + "\n" + suffix, true, false, taskTrimmed);
     }
     String truncated = truncate(compact, TOKEN_BUDGET);
-    return new RepoMapSnapshot(truncated + "\n" + TRUNCATED_MARK, true, false);
+    return new RepoMapSnapshot(truncated + "\n" + suffix, true, false, taskTrimmed);
+  }
+
+  private static List<SourceFile> rank(List<SourceFile> files, RepoMapRankHint hint) {
+    if (hint == null || hint.isEmpty()) return files;
+    List<SourceFile> preferred = new ArrayList<>();
+    List<SourceFile> rest = new ArrayList<>();
+    for (SourceFile file : files) {
+      if (preferred(file, hint)) preferred.add(file);
+      else rest.add(file);
+    }
+    if (preferred.isEmpty()) return files;
+    List<SourceFile> ordered = new ArrayList<>(preferred);
+    ordered.addAll(rest);
+    return ordered;
+  }
+
+  private static boolean preferred(SourceFile file, RepoMapRankHint hint) {
+    String path = file.relativePath();
+    String name = path.contains("/") ? path.substring(path.lastIndexOf('/') + 1) : path;
+    String task = hint.taskText();
+    if (!task.isBlank() && (task.contains(path) || task.contains(name))) return true;
+    for (String edited : hint.editedRelativePaths()) {
+      if (edited == null || edited.isBlank()) continue;
+      String normalized = edited.replace('\\', '/');
+      if (path.equals(normalized) || path.endsWith("/" + normalized) || name.equals(normalized)) return true;
+    }
+    if (task.isBlank()) return false;
+    Matcher types = TYPE.matcher(file.content());
+    while (types.find()) {
+      if (task.contains(types.group(2))) return true;
+    }
+    Matcher other = OTHER_TYPE.matcher(file.content());
+    while (other.find()) {
+      if (task.contains(other.group(1))) return true;
+    }
+    return false;
   }
 
   private static String render(List<SourceFile> files, boolean includeMethods) {
@@ -208,6 +254,6 @@ public final class RepoMapService {
   private record SourceFile(String relativePath, String content) {
   }
 
-  private record CachedMap(String fingerprint, RepoMapSnapshot snapshot) {
+  private record CachedMap(String fingerprint, RepoMapRankHint hint, RepoMapSnapshot snapshot) {
   }
 }

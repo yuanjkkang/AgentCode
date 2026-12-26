@@ -49,7 +49,13 @@ public final class TestCommandDetector {
     String normalized = executable == null ? "" : executable.trim().replace('\\', '/');
     int slash = normalized.lastIndexOf('/');
     String base = slash >= 0 ? normalized.substring(slash + 1) : normalized;
-    return base.toLowerCase(Locale.ROOT);
+    String lower = base.toLowerCase(Locale.ROOT);
+    // Windows 包装脚本带后缀，去掉后再和 mvnw / gradlew 比较。
+    if (lower.endsWith(".cmd") || lower.endsWith(".bat") || lower.endsWith(".exe")) {
+      int dot = lower.lastIndexOf('.');
+      return lower.substring(0, dot);
+    }
+    return lower;
   }
 
   private static boolean containsAny(List<String> args, String first, String second) {

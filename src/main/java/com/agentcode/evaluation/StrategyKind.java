@@ -4,5 +4,7 @@ package com.agentcode.evaluation;
 public enum StrategyKind {
   CHECK_BEFORE_EDIT,
   NARROW_TASK,
-  FAILURE_RECOVERED
+  FAILURE_RECOVERED,
+  VERIFY_FAILED,
+  VERIFY_RECOVERED
 }

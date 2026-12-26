@@ -13,6 +13,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -227,6 +228,61 @@ class AgentCodeWebServerTest {
       }
       assertTrue(trace.toString().contains("test_result"), trace.toString());
       assertTrue(trace.toString().contains("测试失败"), trace.toString());
+    }
+  }
+
+  @Test
+  void editThenAutoVerifyAppearsAsVerifyResult() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-web-verify");
+    Files.writeString(cwd.resolve("hello.txt"), "before");
+    Files.writeString(cwd.resolve("pom.xml"), "<project></project>");
+    Path mvnw = cwd.resolve("mvnw");
+    Files.writeString(mvnw, """
+        #!/bin/sh
+        echo 'Tests run: 1, Failures: 0'
+        exit 0
+        """);
+    Files.setPosixFilePermissions(mvnw, java.util.EnumSet.of(
+        java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+        java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+        java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE));
+    com.agentcode.model.ModelAdapter model = messages -> {
+      boolean wrote = messages.stream().anyMatch(message ->
+          message instanceof com.agentcode.core.ChatMessage.ToolResultMessage);
+      if (!wrote) {
+        return new com.agentcode.core.AgentStep.ToolCallsStep(
+            List.of(new com.agentcode.core.ToolCall("toolu_write", "write_file",
+                MAPPER.createObjectNode().put("path", "hello.txt").put("content", "after"))),
+            "准备改文件",
+            com.agentcode.core.AgentStep.ContentKind.PROGRESS,
+            null);
+      }
+      return new com.agentcode.core.AgentStep.AssistantStep("已经改完", com.agentcode.core.AgentStep.Kind.FINAL, null);
+    };
+    try (var server = new AgentCodeWebServer(cwd, RuntimeConfig.DEFAULTS, DefaultTools.create(),
+        model, new PermissionManager(cwd))) {
+      int port = server.start(0);
+      String sessionId = postSession(port).path("active").asText();
+      request(port, "/api/sessions/" + sessionId + "/mode", "POST", "{\"mode\":\"EDIT_TURN\"}");
+      assertEquals(200, requestStatus(port, "/api/sessions/" + sessionId + "/messages",
+          "{\"content\":\"改 hello.txt\"}"));
+      long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(8);
+      JsonNode trace = MAPPER.createObjectNode();
+      boolean reviewAccepted = false;
+      while (System.nanoTime() < deadline) {
+        JsonNode state = get(port, "/api/state");
+        if (!reviewAccepted && state.path("pendingReviews").isArray() && state.path("pendingReviews").size() > 0) {
+          String reviewId = state.path("pendingReviews").get(0).path("id").asText();
+          request(port, "/api/reviews/" + reviewId, "POST", "{\"accepted\":true}");
+          reviewAccepted = true;
+        }
+        trace = get(port, "/api/sessions/" + sessionId + "/trace");
+        if (trace.toString().contains("verify_result")) break;
+        Thread.sleep(20);
+      }
+      assertTrue(trace.toString().contains("verify_start"), trace.toString());
+      assertTrue(trace.toString().contains("verify_result"), trace.toString());
+      assertTrue(trace.toString().contains("验证通过"), trace.toString());
     }
   }
 

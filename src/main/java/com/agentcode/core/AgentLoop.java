@@ -6,6 +6,7 @@ import com.agentcode.reflection.ExperienceRecorder;
 import com.agentcode.context.MicroCompactService;
 import com.agentcode.context.CompactService;
 import com.agentcode.context.ContextStats;
+import com.agentcode.context.RepoMapRankHint;
 import com.agentcode.context.RepoMapService;
 import com.agentcode.context.TokenEstimator;
 import com.agentcode.context.ToolResultStorage;
@@ -23,12 +24,21 @@ import com.agentcode.mode.RejectingPlanConfirmPrompt;
 import com.agentcode.mode.ToolAccessPolicy;
 import com.agentcode.mcp.SessionMcpCatalog;
 import com.agentcode.model.ModelAdapter;
+import com.agentcode.tool.SessionEditTracker;
 import com.agentcode.tool.TestRunResult;
 import com.agentcode.tool.TestRunStore;
 import com.agentcode.tool.ToolContext;
 import com.agentcode.tool.ToolDefinition;
 import com.agentcode.tool.ToolRegistry;
 import com.agentcode.tool.ToolResult;
+import com.agentcode.tool.TurnVerificationState;
+import com.agentcode.tool.VerificationOutcome;
+import com.agentcode.tool.VerificationStatus;
+import com.agentcode.tools.TestCommandDetector;
+import com.agentcode.tools.VerifyCommandResolver;
+import com.agentcode.tools.VerifyResolveResult;
+import com.agentcode.tools.VerifyResolveStatus;
+import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -67,6 +77,12 @@ public class AgentLoop {
   private com.agentcode.tool.MediaAttachmentResolver mediaAttachmentResolver;
   private SessionStrategyState sessionStrategyState;
   private ExperienceRecorder experienceRecorder;
+  private boolean verifyAfterEdit;
+  private SessionEditTracker sessionEditTracker;
+  private TurnVerificationState turnVerification;
+  private String turnTaskText = "";
+  private boolean trimNoticeSent;
+  private int remainingSteps;
 
   public AgentLoop(ModelAdapter model, ToolRegistry tools, ToolContext toolContext, int maxSteps) {
     this(model, tools, toolContext, maxSteps, AgentLoopListener.NOOP, DEFAULT_CONTEXT_WINDOW);
@@ -104,8 +120,8 @@ public class AgentLoop {
       }
     }
     int step = 0;
-    int remaining = maxSteps;
-    while (remaining > 0) {
+    remainingSteps = maxSteps;
+    while (remainingSteps > 0) {
       if (stopIfCancelled(state)) return finishTurn(state.messages);
       refreshSystemPrompt(state);
       compactIfNeeded(state, step);
@@ -114,6 +130,10 @@ public class AgentLoop {
       AgentStep next = model.next(requestMessages(state.messages), listener, visibleTools());
       if (next == null) {
         state.messages.add(new ChatMessage.AssistantMessage("(Internal error: model returned null response)"));
+        if (maybeVerify(state, true)) {
+          remainingSteps--;
+          continue;
+        }
         return finishTurn(state.messages);
       }
       reportUsage(next);
@@ -123,7 +143,7 @@ public class AgentLoop {
         if (finished.isPresent()) return finished.get();
         if (stopIfCancelled(state)) return finishTurn(state.messages);
         step++;
-        remaining--;
+        remainingSteps--;
         continue;
       }
 
@@ -132,15 +152,17 @@ public class AgentLoop {
       if (finished.isPresent()) return finished.get();
       if (state.resetRemainingAfterPlanConfirm) {
         // 确认执行后把剩余步数重置为 maxSteps，避免探索阶段耗尽步数。
-        remaining = maxSteps;
+        remainingSteps = maxSteps;
         state.resetRemainingAfterPlanConfirm = false;
       } else {
-        remaining--;
+        remainingSteps--;
       }
       step++;
     }
 
     state.messages.add(new ChatMessage.AssistantMessage("本轮达到步数上限，已停止。可缩小任务后再发。"));
+    remainingSteps = 0;
+    maybeVerify(state, false);
     return finishTurn(state.messages);
   }
 
@@ -235,6 +257,16 @@ public class AgentLoop {
     this.experienceRecorder = experienceRecorder;
   }
 
+  /** 主循环打开改后验证。子循环和未注入时保持第六期结束行为。 */
+  public void setVerifyAfterEdit(boolean verifyAfterEdit) {
+    this.verifyAfterEdit = verifyAfterEdit;
+  }
+
+  /** 注入本会话改动列表。未注入时摘要排序不带会话改动文件。 */
+  public void setSessionEditTracker(SessionEditTracker sessionEditTracker) {
+    this.sessionEditTracker = sessionEditTracker;
+  }
+
   /** 写文件或跑命令成功后立刻失效摘要，后续请求重新扫描。 */
   private void invalidateRepoMapIfNeeded(String toolName, ToolResult result) {
     if (repoMapService == null || result == null || !result.ok()) return;
@@ -255,8 +287,13 @@ public class AgentLoop {
     StrategySnapshot snapshot = sessionStrategyState == null
         ? StrategySnapshot.NONE
         : sessionStrategyState.turnSnapshot();
-    var assembled = promptAssembler.assembleTurn(toolContext.cwd(), permissionSummary, snapshot);
+    var assembled = promptAssembler.assembleTurn(
+        toolContext.cwd(), permissionSummary, snapshot, currentRankHint());
     String prompt = assembled.text();
+    if (assembled.taskTrimmed() && !trimNoticeSent) {
+      trimNoticeSent = true;
+      listener.onProgressMessage("仓库摘要已按当前任务裁剪");
+    }
     if (experienceRecorder != null) experienceRecorder.recordInjected(assembled.bullets());
     if (state.messages.isEmpty() || !(state.messages.getFirst() instanceof ChatMessage.SystemMessage)) {
       state.messages.addFirst(new ChatMessage.SystemMessage(prompt));
@@ -277,6 +314,10 @@ public class AgentLoop {
     if (testRunStore != null) testRunStore.beginTurn();
     if (sessionStrategyState != null) sessionStrategyState.beginTurn();
     if (experienceRecorder != null) experienceRecorder.beginTurn();
+    turnVerification = verifyAfterEdit ? new TurnVerificationState() : null;
+    turnTaskText = lastRealUserTask(messages);
+    trimNoticeSent = false;
+    remainingSteps = maxSteps;
     return new TurnState(messages, UUID.randomUUID().toString().substring(0, 8));
   }
 
@@ -322,7 +363,7 @@ public class AgentLoop {
     }
     if (content.isEmpty()) {
       state.messages.add(new ChatMessage.AssistantMessage("Model returned an empty response.", assistant.usage(), false));
-      return Optional.of(finishTurn(state.messages));
+      return finishOrContinueAfterVerify(state, true);
     }
     if (assistant.kind() == AgentStep.Kind.PROGRESS) {
       listener.onProgressMessage(content);
@@ -334,14 +375,14 @@ public class AgentLoop {
     listener.onAssistantMessage(content);
     recordExperienceText(content);
     state.messages.add(new ChatMessage.AssistantMessage(content, assistant.usage(), false));
-    return Optional.of(finishTurn(state.messages));
+    return finishOrContinueAfterVerify(state, true);
   }
 
   private Optional<List<ChatMessage>> executeToolBatch(TurnState state, AgentStep.ToolCallsStep toolCalls)
       throws Exception {
     if (toolCalls.calls() == null || toolCalls.calls().isEmpty()) {
       if (toolCalls.contentKind() != AgentStep.ContentKind.PROGRESS) {
-        return Optional.of(finishTurn(state.messages));
+        return finishOrContinueAfterVerify(state, true);
       }
       return Optional.empty();
     }
@@ -357,7 +398,7 @@ public class AgentLoop {
     if (toolCalls.rawContent() != null) {
       state.messages.add(new ChatMessage.AssistantRawMessage(toolCalls.rawContent(), toolCalls.usage()));
       state.messages.addAll(budgetedResults);
-      finished = batch.stoppedForUser ? Optional.of(finishTurn(state.messages)) : Optional.empty();
+      finished = batch.stoppedForUser ? finishOrContinueAfterVerify(state, false) : Optional.empty();
     } else {
       finished = appendStructuredToolResults(state, toolCalls, batch, budgetedResults);
     }
@@ -429,8 +470,11 @@ public class AgentLoop {
       }
       invalidateRepoMapIfNeeded(call.toolName(), result);
       listener.onToolResult(call.toolName(), result.output(), !result.ok());
-      if (sessionStrategyState != null) sessionStrategyState.recordToolResult(result.ok());
+      if (sessionStrategyState != null && !skipFailedTestToolCount(call, result, testsBefore)) {
+        sessionStrategyState.recordToolResult(result.ok());
+      }
       notifyTestResultIfRecorded(testsBefore);
+      noteTurnProgress(call.toolName(), call.input(), result, testsBefore);
       batch.executed.add(new ExecutedToolResult(call, result));
       batch.pendingResults.add(
           new ChatMessage.ToolResultMessage(
@@ -486,7 +530,7 @@ public class AgentLoop {
       state.resetRemainingAfterPlanConfirm = true;
       return Optional.empty();
     }
-    return Optional.of(finishTurn(state.messages));
+    return finishOrContinueAfterVerify(state, false);
   }
 
   private static void replacePlanToolResult(List<ChatMessage> messages, String callId, String content) {
@@ -527,10 +571,10 @@ public class AgentLoop {
       state.messages.add(toolResult);
       if (entry.result().awaitUser()) {
         state.messages.add(new ChatMessage.AssistantMessage(entry.result().output()));
-        return Optional.of(finishTurn(state.messages));
+        return finishOrContinueAfterVerify(state, false);
       }
     }
-    return batch.stoppedForUser ? Optional.of(finishTurn(state.messages)) : Optional.empty();
+    return batch.stoppedForUser ? finishOrContinueAfterVerify(state, false) : Optional.empty();
   }
 
   private boolean stopIfCancelled(TurnState state) {
@@ -553,8 +597,216 @@ public class AgentLoop {
     else if (next instanceof AgentStep.ToolCallsStep toolCalls) listener.onProviderUsage(toolCalls.usage());
   }
 
+  /** 验证失败且允许继续时返回 empty，让循环再给模型一次机会。 */
+  private Optional<List<ChatMessage>> finishOrContinueAfterVerify(TurnState state, boolean allowContinue) {
+    if (maybeVerify(state, allowContinue)) return Optional.empty();
+    return Optional.of(finishTurn(state.messages));
+  }
+
+  /**
+   * 结束前按需验证。返回 true 表示本轮继续，不调用 finishTurn。
+   * {@code allowContinue} 为 false 时，失败只展示，不把摘要回给模型。
+   */
+  private boolean maybeVerify(TurnState state, boolean allowContinue) {
+    if (turnVerification == null) return false;
+    ModeController mode = toolContext.modeController();
+    if (mode != null && (mode.current() == AgentMode.PLAN || mode.current() == AgentMode.READONLY)) {
+      return false;
+    }
+    if (!turnVerification.needsVerify()) {
+      VerificationOutcome last = turnVerification.lastOutcome();
+      if (last != null) listener.onVerifyResult(last);
+      if (last != null && last.status() == VerificationStatus.FAILED
+          && !turnVerification.continuedAfterCurrentFail()
+          && !turnVerification.voidedFail()) {
+        return continueAfterVerifyFail(state, last, allowContinue);
+      }
+      return false;
+    }
+    VerifyResolveResult resolved = VerifyCommandResolver.resolve(toolContext.cwd());
+    if (resolved.status() != VerifyResolveStatus.UNIQUE) {
+      VerificationOutcome skipped = resolved.status() == VerifyResolveStatus.AMBIGUOUS
+          ? VerificationOutcome.skipped("", "命令不唯一", "手动跑其中一条测试，或拆开工作区后再试")
+          : VerificationOutcome.skipped("", "无法推断验证命令", "手动跑该项目的测试，或把项目改成可识别的结构");
+      turnVerification.markSkipped(skipped);
+      listener.onVerifyResult(skipped);
+      return false;
+    }
+    String command = resolved.command().command();
+    listener.onVerifyStart(command);
+    var input = JsonNodeFactory.instance.objectNode().put("command", command).put("timeout", 300);
+    String callId = "verify-" + UUID.randomUUID().toString().substring(0, 8);
+    ToolContext callContext = toolContext.withTurnId(state.turnId).withToolCallId(callId);
+    if (testRunStore != null) callContext = callContext.withTestRunStore(testRunStore);
+    if (hookService != null) callContext = callContext.withHookService(hookService);
+    listener.onToolStart("run_command", input);
+    int testsBefore = testRunStore == null ? 0 : testRunStore.thisTurnCount();
+    ToolResult result;
+    if (hookService != null) {
+      HookDecision pre = hookService.preToolUse("run_command", input, callContext.cwd());
+      if (!pre.allowed()) {
+        result = ToolResult.error(pre.message());
+      } else {
+        result = executeTool("run_command", input, callContext);
+        String postFailure = hookService.postToolUse("run_command", input, callContext.cwd());
+        if (postFailure != null && !postFailure.isBlank()) {
+          listener.onProgressMessage("PostToolUse 失败：" + postFailure);
+        }
+      }
+    } else {
+      result = executeTool("run_command", input, callContext);
+    }
+    listener.onToolResult("run_command", result == null ? "" : result.output(), result == null || !result.ok());
+    if (sessionStrategyState != null && result != null
+        && !skipFailedTestToolCount("run_command", input, result, testsBefore)) {
+      sessionStrategyState.recordToolResult(result.ok());
+    }
+    notifyTestResultIfRecorded(testsBefore);
+    if (cancelled) return false;
+    VerificationOutcome outcome = outcomeFromVerify(command, result, testsBefore);
+    if (outcome.status() == VerificationStatus.SKIPPED) turnVerification.markSkipped(outcome);
+    else turnVerification.markTestOutcome(outcome);
+    listener.onVerifyResult(outcome);
+    if (outcome.status() == VerificationStatus.FAILED) {
+      return continueAfterVerifyFail(state, outcome, allowContinue);
+    }
+    return false;
+  }
+
+  private boolean continueAfterVerifyFail(TurnState state, VerificationOutcome outcome, boolean allowContinue) {
+    if (!allowContinue || remainingSteps <= 1) {
+      appendVerifySummaryIfMissing(state, outcome);
+      return false;
+    }
+    turnVerification.markContinuedAfterFail();
+    state.messages.add(new ChatMessage.UserMessage(verifyFailMessage(outcome)));
+    return true;
+  }
+
+  private void appendVerifySummaryIfMissing(TurnState state, VerificationOutcome outcome) {
+    boolean present = state.messages.stream().anyMatch(message ->
+        message instanceof ChatMessage.UserMessage user
+            && user.content() != null
+            && user.content().contains("验证失败"));
+    if (!present) state.messages.add(new ChatMessage.UserMessage(verifyFailMessage(outcome)));
+  }
+
+  private static String verifyFailMessage(VerificationOutcome outcome) {
+    return "验证失败。先看失败摘要，再改相关文件。\n" + outcome.summary();
+  }
+
+  private VerificationOutcome outcomeFromVerify(String command, ToolResult result, int testsBefore) {
+    String output = result == null || result.output() == null ? "" : result.output();
+    String lower = output.toLowerCase();
+    if (result == null || !result.ok()) {
+      if (lower.contains("timed out")) {
+        return VerificationOutcome.skipped(command, "验证超时", "手动再跑，或收窄测试范围");
+      }
+      if (lower.contains("requires approval") || lower.contains("拒绝") || lower.contains("denied")
+          || lower.contains("计划模式") || lower.contains("只读模式")) {
+        return VerificationOutcome.skipped(command, "验证未执行：" + output, "批准后手动再跑，或恢复检查点");
+      }
+      if (lower.contains("not found") || lower.contains("no such file") || lower.contains("找不到")
+          || lower.contains("无法启动") || output.contains("is not recognized")) {
+        return VerificationOutcome.skipped(command, "验证命令不存在", "安装对应工具后重试，或手动换命令");
+      }
+      if (testRunStore != null && testRunStore.thisTurnCount() > testsBefore) {
+        TestRunResult recorded = testRunStore.latest();
+        String summary = recorded == null ? TestRunStore.summarize(false, output) : recorded.summary();
+        return VerificationOutcome.failed(command, summary);
+      }
+      return VerificationOutcome.skipped(command, output.isBlank() ? "验证没跑成" : output, "查看原因后重试，或恢复检查点");
+    }
+    if (testRunStore != null && testRunStore.thisTurnCount() > testsBefore) {
+      TestRunResult recorded = testRunStore.latest();
+      if (recorded != null && recorded.passed()) return VerificationOutcome.passed(command);
+      String summary = recorded == null ? TestRunStore.summarize(false, output) : recorded.summary();
+      return VerificationOutcome.failed(command, summary);
+    }
+    return VerificationOutcome.passed(command);
+  }
+
+  private void noteTurnProgress(
+      String toolName,
+      com.fasterxml.jackson.databind.JsonNode input,
+      ToolResult result,
+      int testsBefore
+  ) {
+    if (result == null || !result.ok()) return;
+    if (sessionEditTracker != null && isWriteTool(toolName)) {
+      String path = input == null ? "" : input.path("path").asText("");
+      if (!path.isBlank()) sessionEditTracker.record(path);
+    }
+    if (turnVerification == null) return;
+    ModeController mode = toolContext.modeController();
+    boolean blocked = mode != null && (mode.current() == AgentMode.PLAN || mode.current() == AgentMode.READONLY);
+    if (isWriteTool(toolName) && !blocked) {
+      turnVerification.markEdited();
+      return;
+    }
+    if (isRevertTool(toolName)) {
+      turnVerification.markReverted();
+      return;
+    }
+    if (testRunStore != null && testRunStore.thisTurnCount() > testsBefore) {
+      TestRunResult recorded = testRunStore.latest();
+      if (recorded == null) return;
+      if (recorded.passed()) turnVerification.markTestOutcome(VerificationOutcome.passed(recorded.command()));
+      else turnVerification.markTestOutcome(VerificationOutcome.failed(recorded.command(), recorded.summary()));
+    }
+  }
+
+  private boolean skipFailedTestToolCount(ToolCall call, ToolResult result, int testsBefore) {
+    return skipFailedTestToolCount(call.toolName(), call.input(), result, testsBefore);
+  }
+
+  private boolean skipFailedTestToolCount(
+      String toolName,
+      com.fasterxml.jackson.databind.JsonNode input,
+      ToolResult result,
+      int testsBefore
+  ) {
+    if (!"run_command".equals(toolName) || result == null || result.ok()) return false;
+    String command = input == null ? "" : input.path("command").asText("");
+    if (!TestCommandDetector.detect(command, List.of())) return false;
+    String output = result.output() == null ? "" : result.output().toLowerCase();
+    if (output.contains("timed out")) return false;
+    return testRunStore != null && testRunStore.thisTurnCount() > testsBefore;
+  }
+
+  private static boolean isWriteTool(String toolName) {
+    return "write_file".equals(toolName) || "edit_file".equals(toolName)
+        || "patch_file".equals(toolName) || "modify_file".equals(toolName);
+  }
+
+  private static boolean isRevertTool(String toolName) {
+    return "undo".equals(toolName) || "undo_all".equals(toolName) || "checkpoint_restore".equals(toolName);
+  }
+
+  private RepoMapRankHint currentRankHint() {
+    List<String> edits = sessionEditTracker == null ? List.of() : sessionEditTracker.paths();
+    return new RepoMapRankHint(turnTaskText, edits);
+  }
+
+  private static String lastRealUserTask(List<ChatMessage> messages) {
+    if (messages == null) return "";
+    for (int i = messages.size() - 1; i >= 0; i--) {
+      if (messages.get(i) instanceof ChatMessage.UserMessage user && user.content() != null) {
+        String text = user.content();
+        if (text.startsWith("Your last response was empty.")) continue;
+        if (text.startsWith("Continue from your progress update")) continue;
+        if (text.startsWith("验证失败。")) continue;
+        return text;
+      }
+    }
+    return "";
+  }
+
   private List<ChatMessage> finishTurn(List<ChatMessage> messages) {
     if (cancelled) appendInterrupted(messages);
+    if (!cancelled && sessionStrategyState != null && turnVerification != null) {
+      sessionStrategyState.recordTurnVerification(turnVerification);
+    }
     if (runStopHook && hookService != null && !hookService.loadFailed()) {
       String stopFailure = hookService.stop(toolContext.cwd());
       if (stopFailure != null && !stopFailure.isBlank()) {

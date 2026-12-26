@@ -23,6 +23,7 @@ import com.agentcode.permissions.PermissionManager;
 import com.agentcode.permissions.SessionNetworkGrants;
 import com.agentcode.session.SessionStore;
 import com.agentcode.session.SessionWorkspace;
+import com.agentcode.tool.SessionEditTracker;
 import com.agentcode.tool.TestRunStore;
 import com.agentcode.tool.ToolContext;
 import com.agentcode.tool.ToolRegistry;
@@ -70,6 +71,7 @@ final class CliSession {
   SessionMcpCatalog mcpCatalog;
   TestRunStore testRunStore;
   SessionStrategyState strategy;
+  SessionEditTracker editTracker;
   ExperienceRecorder experience;
 
   CliSession(Path projectCwd, PermissionManager permissions, AgentLoop loop) {
@@ -98,11 +100,13 @@ final class CliSession {
 
   void bindStrategyForCurrentSession() {
     strategy = SessionStrategyState.load(new SessionStrategyStore(sessions.sessionDirectory()), sessionId);
+    editTracker = SessionEditTracker.load(sessions.sessionDirectory(), sessionId);
     bindExperienceForCurrentSession();
   }
 
   void startFreshStrategy() {
     strategy = SessionStrategyState.load(new SessionStrategyStore(sessions.sessionDirectory()), sessionId);
+    editTracker = SessionEditTracker.load(sessions.sessionDirectory(), sessionId);
     bindExperienceForCurrentSession();
   }
 
@@ -320,7 +324,9 @@ final class CliSession {
     if (promptAssembler == null) return systemPrompt(cwd, permissions);
     PathRuleService.defaultFor(cwd).reload(cwd);
     StrategySnapshot snapshot = strategy == null ? StrategySnapshot.NONE : strategy.nextTurnSnapshot();
-    return promptAssembler.assemble(cwd, permissions.summary(), snapshot);
+    var hint = new com.agentcode.context.RepoMapRankHint(
+        "", editTracker == null ? java.util.List.of() : editTracker.paths());
+    return promptAssembler.assemble(cwd, permissions.summary(), snapshot, hint);
   }
 
   /**
@@ -355,6 +361,8 @@ final class CliSession {
     loop.setSessionMcpCatalog(mcpCatalog);
     loop.setSessionStrategyState(strategy);
     loop.setExperienceRecorder(experience);
+    loop.setVerifyAfterEdit(true);
+    loop.setSessionEditTracker(editTracker);
     turns = new CliTurnExecutor(loop);
   }
 

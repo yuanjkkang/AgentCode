@@ -49,6 +49,34 @@ class HeadlessRunnerTest {
   }
 
   @Test
+  void editModeVerifiesAfterWriteAndKeepsExitZeroOnFailure() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-headless-verify");
+    Files.writeString(cwd.resolve("hello.txt"), "before");
+    Files.writeString(cwd.resolve("pom.xml"), "<project></project>");
+    Path mvnw = cwd.resolve("mvnw");
+    Files.writeString(mvnw, """
+        #!/bin/sh
+        echo 'Tests run: 1, Failures: 1'
+        echo 'FAILURE expected'
+        exit 1
+        """);
+    Files.setPosixFilePermissions(mvnw, java.util.EnumSet.of(
+        java.nio.file.attribute.PosixFilePermission.OWNER_READ,
+        java.nio.file.attribute.PosixFilePermission.OWNER_WRITE,
+        java.nio.file.attribute.PosixFilePermission.OWNER_EXECUTE));
+
+    HeadlessRunner.Outcome outcome = HeadlessRunner.run(
+        cwd, new WriteOnceModel(), parsed("改 hello.txt", "edit", "json"), 8);
+    JsonNode json = MAPPER.readTree(outcome.stdout());
+
+    assertEquals(0, outcome.exitCode());
+    assertTrue(outcome.stderr().contains("验证失败"), outcome.stderr());
+    assertTrue(json.path("tests").isArray());
+    assertEquals(1, json.path("tests").size(), outcome.stdout());
+    assertFalse(json.path("tests").get(0).path("passed").asBoolean());
+  }
+
+  @Test
   void editModeWritesFileAndReportsSkippedDiff() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-headless-edit");
     Files.writeString(cwd.resolve("hello.txt"), "before");

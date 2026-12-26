@@ -4,6 +4,7 @@ import com.agentcode.context.CompactService;
 import com.agentcode.core.AgentLoopListener;
 import com.agentcode.core.ChatMessage;
 import com.agentcode.tool.TestRunResult;
+import com.agentcode.tool.VerificationOutcome;
 import com.agentcode.model.ModelAdapter;
 import com.agentcode.reflection.ReflectionService;
 import java.nio.file.Path;
@@ -69,6 +70,17 @@ final class ConsoleAgentListener implements AgentLoopListener {
       System.out.println(output);
     }
     lastCommandOutput = "run_command".equals(toolName) && output != null ? output : "";
+  }
+
+  @Override
+  public void onVerifyStart(String command) {
+    System.out.println("[verify] 正在验证：" + (command == null ? "" : command));
+  }
+
+  @Override
+  public void onVerifyResult(VerificationOutcome outcome) {
+    if (outcome == null) return;
+    System.out.println(outcome.display());
   }
 
   @Override

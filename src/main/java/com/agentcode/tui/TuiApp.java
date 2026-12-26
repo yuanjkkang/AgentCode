@@ -182,6 +182,7 @@ public class TuiApp {
      */
     String compactNotification;
     SessionStrategyState strategy;
+    com.agentcode.tool.SessionEditTracker editTracker;
     ExperienceRecorder experience;
     /**
      * 输入历史文件，位于用户主目录下的 history.jsonl。
@@ -1747,19 +1748,24 @@ public class TuiApp {
         }
         PathRuleService.defaultFor(cwd).reload(cwd);
         StrategySnapshot snapshot = strategy == null ? StrategySnapshot.NONE : strategy.nextTurnSnapshot();
-        return promptAssembler.assemble(cwd, permissions.summary(), snapshot);
+        var hint = new com.agentcode.context.RepoMapRankHint(
+                "", editTracker == null ? java.util.List.of() : editTracker.paths());
+        return promptAssembler.assemble(cwd, permissions.summary(), snapshot, hint);
     }
 
     void bindStrategyForCurrentSession() {
         if (sessions == null || sessionId == null) {
             strategy = SessionStrategyState.inMemory(sessionId == null ? "memory" : sessionId);
+            editTracker = com.agentcode.tool.SessionEditTracker.inMemory(sessionId == null ? "memory" : sessionId);
             return;
         }
         strategy = SessionStrategyState.load(new SessionStrategyStore(sessions.sessionDirectory()), sessionId);
+        editTracker = com.agentcode.tool.SessionEditTracker.load(sessions.sessionDirectory(), sessionId);
         experience = new ExperienceRecorder(sessionId, new ExperienceChainStore(sessions.sessionDirectory()));
         if (loop != null) {
             loop.setSessionStrategyState(strategy);
             loop.setExperienceRecorder(experience);
+            loop.setSessionEditTracker(editTracker);
         }
     }
 
@@ -2147,6 +2153,34 @@ public class TuiApp {
             // 失败原因写入进度轨迹，钩子拒绝时用户不用只看到 Failed。
             if (isError && output != null && !output.isBlank()) {
                 recordProgressTrace(TuiRenderer.PROGRESS_ERROR, normalizeProgressLine(output));
+            }
+            updateStatusLine();
+            transcriptDirty = true;
+            render();
+        }
+
+        @Override
+        public void onVerifyStart(String command) {
+            String line = "正在验证：" + (command == null ? "" : command);
+            statusText = line;
+            statusLineText = line;
+            recordProgressTrace(TuiRenderer.PROGRESS_SUCCESS, line);
+            updateStatusLine();
+            transcriptDirty = true;
+            render();
+        }
+
+        @Override
+        public void onVerifyResult(com.agentcode.tool.VerificationOutcome outcome) {
+            if (outcome == null) return;
+            String line = outcome.display();
+            statusText = line;
+            statusLineText = line;
+            boolean failed = outcome.status() != com.agentcode.tool.VerificationStatus.PASSED;
+            for (String part : line.split("\n")) {
+                if (!part.isBlank()) {
+                    recordProgressTrace(failed ? TuiRenderer.PROGRESS_ERROR : TuiRenderer.PROGRESS_SUCCESS, part);
+                }
             }
             updateStatusLine();
             transcriptDirty = true;
@@ -2693,6 +2727,8 @@ public class TuiApp {
         created.setSessionMcpCatalog(mcpCatalog);
         created.setSessionStrategyState(strategy);
         created.setExperienceRecorder(experience);
+        created.setVerifyAfterEdit(true);
+        created.setSessionEditTracker(editTracker);
         return created;
     }
 

@@ -1,5 +1,6 @@
 package com.agentcode.instructions;
 
+import com.agentcode.context.RepoMapRankHint;
 import com.agentcode.context.RepoMapService;
 import com.agentcode.context.RepoMapSnapshot;
 import com.agentcode.evaluation.StrategySnapshot;
@@ -30,17 +31,38 @@ public final class SystemPromptAssembler {
     return assembleTurn(executionCwd, permissionSummary, strategy).text();
   }
 
+  public String assemble(
+      Path executionCwd,
+      String permissionSummary,
+      StrategySnapshot strategy,
+      RepoMapRankHint hint
+  ) {
+    return assembleTurn(executionCwd, permissionSummary, strategy, hint).text();
+  }
+
   /** 带策略组装，并返回本次实际写入的 Bullet，供经验链记录。 */
   public AssembledPrompt assembleTurn(Path executionCwd, String permissionSummary, StrategySnapshot strategy) {
+    return assembleTurn(executionCwd, permissionSummary, strategy, RepoMapRankHint.NONE);
+  }
+
+  /** 带策略和摘要排序提示组装。 */
+  public AssembledPrompt assembleTurn(
+      Path executionCwd,
+      String permissionSummary,
+      StrategySnapshot strategy,
+      RepoMapRankHint hint
+  ) {
     if (executionCwd != null) {
       PathRuleService.defaultFor(executionCwd).reload(executionCwd);
     }
     InstructionLoader.PromptAssembly loaded = InstructionLoader.assemblePrompt(executionCwd, permissionSummary);
     String prompt = loaded.text();
+    boolean taskTrimmed = false;
     if (repoMapService != null && executionCwd != null) {
-      RepoMapSnapshot snapshot = repoMapService.snapshot(executionCwd);
+      RepoMapSnapshot snapshot = repoMapService.snapshot(executionCwd, hint == null ? RepoMapRankHint.NONE : hint);
       if (snapshot != null && !snapshot.failed() && snapshot.text() != null && !snapshot.text().isBlank()) {
         prompt = insertRepoMap(prompt, snapshot);
+        taskTrimmed = snapshot.taskTrimmed();
       }
     }
     prompt = appendStrategy(prompt, strategy);
@@ -49,11 +71,15 @@ public final class SystemPromptAssembler {
       if (bullet == null || bullet.bulletId() == null || bullet.bulletId().isBlank()) continue;
       bullets.add(new InjectedBullet(bullet.bulletId(), bullet.title() == null ? "" : bullet.title()));
     }
-    return new AssembledPrompt(prompt, List.copyOf(bullets));
+    return new AssembledPrompt(prompt, List.copyOf(bullets), taskTrimmed);
   }
 
   /** 本轮提示文本和实际注入的 Bullet。 */
-  public record AssembledPrompt(String text, List<InjectedBullet> bullets) {
+  public record AssembledPrompt(String text, List<InjectedBullet> bullets, boolean taskTrimmed) {
+    public AssembledPrompt(String text, List<InjectedBullet> bullets) {
+      this(text, bullets, false);
+    }
+
     public AssembledPrompt {
       text = text == null ? "" : text;
       bullets = bullets == null ? List.of() : List.copyOf(bullets);

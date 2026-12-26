@@ -1,9 +1,13 @@
 package com.agentcode.evaluation;
 
+import com.agentcode.tool.TurnVerificationState;
+import com.agentcode.tool.VerificationOutcome;
+import com.agentcode.tool.VerificationStatus;
+
 /**
  * 当前会话的策略信号。
  *
- * <p>连续工具失败和自动压缩按会话累计。本轮开始时冻结提示快照，
+ * <p>连续工具失败、自动压缩和改后验证失败按会话累计。本轮开始时冻结提示快照，
  * 本轮内的新计数只影响下一轮。
  */
 public final class SessionStrategyState {
@@ -14,10 +18,14 @@ public final class SessionStrategyState {
   private boolean failureStrategyActive;
   private boolean compactStrategyActive;
   private boolean pendingRecoveryNotice;
+  private boolean verifyFailedActive;
+  private boolean pendingVerifyRecoveryNotice;
+  private String lastVerifySummary = "";
   private String lastIdleNotice = "";
   private String lastTurnNotice = "";
   private StrategySnapshot turnSnapshot = StrategySnapshot.NONE;
   private boolean turnRecoveryNotice;
+  private boolean turnVerifyRecoveryNotice;
 
   private SessionStrategyState(String sessionId, SessionStrategyStore store, Data data) {
     this.sessionId = sessionId;
@@ -54,6 +62,24 @@ public final class SessionStrategyState {
     save();
   }
 
+  /** 本轮结束时按最终验证结论更新策略。取消路径不调用。 */
+  public synchronized void recordTurnVerification(TurnVerificationState verification) {
+    if (verification == null) return;
+    if (verification.voidedFail()) return;
+    VerificationOutcome outcome = verification.lastOutcome();
+    if (outcome == null) return;
+    if (outcome.status() == VerificationStatus.FAILED) {
+      verifyFailedActive = true;
+      lastVerifySummary = outcome.summary();
+      pendingVerifyRecoveryNotice = false;
+    } else if (outcome.status() == VerificationStatus.PASSED) {
+      if (verifyFailedActive) pendingVerifyRecoveryNotice = true;
+      verifyFailedActive = false;
+    }
+    refreshIdleNotice();
+    save();
+  }
+
   public synchronized void recordAutoCompact() {
     autoCompactCount++;
     if (autoCompactCount >= 2) compactStrategyActive = true;
@@ -61,11 +87,18 @@ public final class SessionStrategyState {
     save();
   }
 
+  public synchronized int consecutiveToolFailures() {
+    return consecutiveToolFailures;
+  }
+
   /** 冻结本轮提示快照。恢复说明只在下一轮开始时消费一次。 */
   public synchronized void beginTurn() {
-    turnSnapshot = new StrategySnapshot(failureStrategyActive, compactStrategyActive);
+    turnSnapshot = new StrategySnapshot(
+        failureStrategyActive, compactStrategyActive, verifyFailedActive, lastVerifySummary);
     turnRecoveryNotice = pendingRecoveryNotice && !failureStrategyActive;
     if (turnRecoveryNotice) pendingRecoveryNotice = false;
+    turnVerifyRecoveryNotice = pendingVerifyRecoveryNotice && !verifyFailedActive;
+    if (turnVerifyRecoveryNotice) pendingVerifyRecoveryNotice = false;
     lastTurnNotice = noticeForTurnStart().display();
     save();
   }
@@ -76,7 +109,8 @@ public final class SessionStrategyState {
 
   /** 下一轮将使用的快照。初始系统提示和空闲展示读这份，不读本轮已冻结的快照。 */
   public synchronized StrategySnapshot nextTurnSnapshot() {
-    return new StrategySnapshot(failureStrategyActive, compactStrategyActive);
+    return new StrategySnapshot(
+        failureStrategyActive, compactStrategyActive, verifyFailedActive, lastVerifySummary);
   }
 
   public synchronized String promptRequirement() {
@@ -84,17 +118,24 @@ public final class SessionStrategyState {
   }
 
   public synchronized StrategyNotice noticeForIdle() {
-    return buildNotice(failureStrategyActive, compactStrategyActive, false);
+    return buildNotice(failureStrategyActive, compactStrategyActive, false, verifyFailedActive, false);
   }
 
   public synchronized StrategyNotice noticeForTurnStart() {
-    return buildNotice(turnSnapshot.checkBeforeEdit(), turnSnapshot.narrowTask(), turnRecoveryNotice);
+    return buildNotice(
+        turnSnapshot.checkBeforeEdit(),
+        turnSnapshot.narrowTask(),
+        turnRecoveryNotice,
+        turnSnapshot.verifyFailed(),
+        turnVerifyRecoveryNotice);
   }
 
   /** 本轮开始前预览说明，不消费恢复标记。真正冻结快照由 {@link #beginTurn()} 完成。 */
   public synchronized StrategyNotice noticeForUpcomingTurn() {
     boolean recovered = pendingRecoveryNotice && !failureStrategyActive;
-    return buildNotice(failureStrategyActive, compactStrategyActive, recovered);
+    boolean verifyRecovered = pendingVerifyRecoveryNotice && !verifyFailedActive;
+    return buildNotice(
+        failureStrategyActive, compactStrategyActive, recovered, verifyFailedActive, verifyRecovered);
   }
 
   public synchronized String lastIdleNotice() {
@@ -116,6 +157,9 @@ public final class SessionStrategyState {
     failureStrategyActive = data.failureStrategyActive || consecutiveToolFailures >= 2;
     compactStrategyActive = data.compactStrategyActive || autoCompactCount >= 2;
     pendingRecoveryNotice = data.pendingRecoveryNotice;
+    verifyFailedActive = data.verifyFailedActive;
+    pendingVerifyRecoveryNotice = data.pendingVerifyRecoveryNotice;
+    lastVerifySummary = data.lastVerifySummary == null ? "" : data.lastVerifySummary;
     lastIdleNotice = data.lastIdleNotice == null ? "" : data.lastIdleNotice;
     lastTurnNotice = data.lastTurnNotice == null ? "" : data.lastTurnNotice;
     refreshIdleNotice();
@@ -125,7 +169,13 @@ public final class SessionStrategyState {
     lastIdleNotice = noticeForIdle().display();
   }
 
-  private StrategyNotice buildNotice(boolean check, boolean narrow, boolean recovered) {
+  private StrategyNotice buildNotice(
+      boolean check,
+      boolean narrow,
+      boolean recovered,
+      boolean verifyFailed,
+      boolean verifyRecovered
+  ) {
     StringBuilder reason = new StringBuilder();
     StringBuilder prompt = new StringBuilder();
     if (check) {
@@ -138,9 +188,19 @@ public final class SessionStrategyState {
       if (!prompt.isEmpty()) prompt.append('\n');
       prompt.append(new StrategySnapshot(false, true).promptRequirement());
     }
+    if (verifyFailed) {
+      if (!reason.isEmpty()) reason.append('\n');
+      reason.append("改后验证失败。下一轮将先看失败摘要，再改相关文件。也可以恢复本轮开始前的检查点。");
+      if (!prompt.isEmpty()) prompt.append('\n');
+      prompt.append(new StrategySnapshot(false, false, true, lastVerifySummary).promptRequirement());
+    }
     if (recovered && !check) {
       if (!reason.isEmpty()) reason.append('\n');
       reason.append("失败策略已恢复。可按原来方式继续。");
+    }
+    if (verifyRecovered && !verifyFailed) {
+      if (!reason.isEmpty()) reason.append('\n');
+      reason.append("验证失败策略已恢复。可按原来方式继续。");
     }
     if (reason.isEmpty()) return StrategyNotice.empty();
     return new StrategyNotice(reason.toString(), "", prompt.toString());
@@ -153,6 +213,9 @@ public final class SessionStrategyState {
     data.failureStrategyActive = failureStrategyActive;
     data.compactStrategyActive = compactStrategyActive;
     data.pendingRecoveryNotice = pendingRecoveryNotice;
+    data.verifyFailedActive = verifyFailedActive;
+    data.pendingVerifyRecoveryNotice = pendingVerifyRecoveryNotice;
+    data.lastVerifySummary = lastVerifySummary;
     data.lastIdleNotice = lastIdleNotice;
     data.lastTurnNotice = lastTurnNotice;
     return data;
@@ -165,6 +228,9 @@ public final class SessionStrategyState {
     public boolean failureStrategyActive;
     public boolean compactStrategyActive;
     public boolean pendingRecoveryNotice;
+    public boolean verifyFailedActive;
+    public boolean pendingVerifyRecoveryNotice;
+    public String lastVerifySummary;
     public String lastIdleNotice;
     public String lastTurnNotice;
   }

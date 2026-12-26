@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.agentcode.context.CompactService;
 import com.agentcode.context.ContextStats;
 import com.agentcode.tool.TestRunResult;
+import com.agentcode.tool.VerificationOutcome;
 import java.util.List;
 
 /**
@@ -44,6 +45,12 @@ public interface AgentLoopListener {
   }
 
   default void onTestResult(TestRunResult result) {
+  }
+
+  default void onVerifyStart(String command) {
+  }
+
+  default void onVerifyResult(VerificationOutcome outcome) {
   }
 
   default void onExploreStart(String goal) {
