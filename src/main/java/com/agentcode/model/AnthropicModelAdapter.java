@@ -194,7 +194,7 @@ public class AnthropicModelAdapter implements ModelAdapter {
   private IllegalStateException modelFailure(int status, String body) {
     if (rejectsImages(body)) {
       // 只映射本次失败。共享适配器的看图能力保持不变，避免 Web 并发会话互相关掉看图。
-      return new IllegalStateException("当前模型不能看图");
+      return new IllegalStateException("看图失败，不是文件损坏。可关闭看图或更换模型。");
     }
     return new IllegalStateException("Model request failed: " + status + " " + body);
   }

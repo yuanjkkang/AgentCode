@@ -190,4 +190,35 @@ class AgentLoopTest {
     assertTrue(result.stream().anyMatch(message ->
         message instanceof ChatMessage.AssistantRawMessage raw && raw.content().equals(rawContent)));
   }
+
+  @Test
+  void maxStepsStopsWithChineseReasonAndNextStep() throws Exception {
+    Path cwd = Path.of("").toAbsolutePath().normalize();
+    ModelAdapter model = new ModelAdapter() {
+      @Override
+      public AgentStep next(List<ChatMessage> messages) {
+        return new AgentStep.ToolCallsStep(
+            List.of(new ToolCall("toolu_loop", "list_files", MAPPER.createObjectNode())),
+            "",
+            AgentStep.ContentKind.PROGRESS,
+            null);
+      }
+    };
+    AgentLoop loop = new AgentLoop(
+        model,
+        DefaultTools.create(),
+        new ToolContext(cwd, new PermissionManager(cwd)),
+        1);
+    List<ChatMessage> messages = new ArrayList<>();
+    messages.add(new ChatMessage.SystemMessage("test"));
+    messages.add(new ChatMessage.UserMessage("keep going"));
+
+    List<ChatMessage> result = loop.runTurn(messages);
+
+    assertTrue(result.stream()
+        .filter(ChatMessage.AssistantMessage.class::isInstance)
+        .map(ChatMessage.AssistantMessage.class::cast)
+        .anyMatch(message -> message.content().contains("本轮达到步数上限")
+            && message.content().contains("缩小任务")));
+  }
 }

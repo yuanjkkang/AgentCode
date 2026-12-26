@@ -158,7 +158,9 @@ final class HeadlessRunner {
     try {
       session.messages = session.loop.runTurn(session.messages);
     } catch (Exception error) {
-      err.println(error.getMessage() == null ? error.toString() : error.getMessage());
+      var failure = com.agentcode.core.TurnFailureText.from(error, runtime.config().authToken());
+      err.println(failure.reason());
+      err.println(failure.nextStep());
       exitCode = HeadlessExit.RUNTIME.code();
     } finally {
       CURRENT_LOOP.compareAndSet(session.loop, null);
@@ -170,6 +172,7 @@ final class HeadlessRunner {
     String result = finalText(session.messages, planPrompt.lastPlanText());
     if (contains(session.messages, "(Interrupted)")
         || contains(session.messages, "Reached maximum tool step limit")
+        || contains(session.messages, "本轮达到步数上限")
         || contains(session.messages, "(Internal error: model returned null response)")
         || contains(session.messages, "Model returned an empty response.")
         || session.loop.hookLoadFailed()

@@ -190,6 +190,7 @@ final class TuiRenderer {
     badges.add(metric("mode", app.modeLabel()));
     badges.add(metric("sandbox", app.sandboxLabel()));
     badges.add(metric("model", modelName));
+    badges.add(metric("protocol", app.protocolName()));
     badges.add(metric("messages", String.valueOf(app.messageCount())));
     badges.add(metric("tools", String.valueOf(app.toolCount())));
     badges.add(metric("skills", app.skillCount() >= 0 ? String.valueOf(app.skillCount()) : "?"));
@@ -222,6 +223,7 @@ final class TuiRenderer {
     primary.add(metric("mode", app.modeLabel()));
     primary.add(metric("sandbox", app.sandboxLabel()));
     primary.add(metric("model", modelName));
+    primary.add(metric("protocol", app.protocolName()));
     sb.append(joinBadgeTokens(primary, termWidth));
     sb.append("\n");
 

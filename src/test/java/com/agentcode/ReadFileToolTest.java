@@ -101,6 +101,21 @@ class ReadFileToolTest {
   }
 
   @Test
+  void imageReadExplainsModelCannotSeeImages() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-read-file-image");
+    Files.write(cwd.resolve("notes.png"), new byte[] {1, 2, 3, 4});
+    PermissionManager permissions = readablePermissions(cwd);
+
+    var result = DefaultTools.create().execute("read_file",
+        MAPPER.createObjectNode().put("path", "notes.png"),
+        new ToolContext(cwd, permissions));
+
+    assertFalse(result.ok());
+    assertTrue(result.output().contains("当前模型不能看图"), result.output());
+    assertFalse(result.output().contains("损坏"), result.output());
+  }
+
+  @Test
   void unreadablePathDoesNotLeakFileContent() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-read-file-denied");
     Path outside = Files.createTempDirectory("agentcode-read-file-outside");

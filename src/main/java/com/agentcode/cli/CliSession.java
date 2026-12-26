@@ -1,17 +1,26 @@
 package com.agentcode.cli;
 
+import com.agentcode.config.RuntimeConfig;
 import com.agentcode.context.CompactService;
+import com.agentcode.context.RepoMapService;
 import com.agentcode.core.AgentLoop;
 import com.agentcode.core.ChatMessage;
 import com.agentcode.fs.CanonicalPath;
 import com.agentcode.fs.PathRuleService;
+import com.agentcode.git.GitCheckpointService;
 import com.agentcode.instructions.InstructionLoader;
 import com.agentcode.instructions.SystemPromptAssembler;
+import com.agentcode.mcp.SessionMcpCatalog;
 import com.agentcode.mode.ModeController;
+import com.agentcode.model.ModelAdapter;
+import com.agentcode.model.ModelAdapterFactory;
 import com.agentcode.permissions.PermissionManager;
 import com.agentcode.permissions.SessionNetworkGrants;
 import com.agentcode.session.SessionStore;
 import com.agentcode.session.SessionWorkspace;
+import com.agentcode.tool.TestRunStore;
+import com.agentcode.tool.ToolContext;
+import com.agentcode.tool.ToolRegistry;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -45,6 +54,16 @@ final class CliSession {
   boolean consoleStreamedThisTurn;
   boolean quiet;
   final SystemPromptAssembler promptAssembler;
+  /** 当前配置。{@code /model} 切换后由入口替换，命令循环读这份而不是启动快照。 */
+  RuntimeConfig config;
+  ModelAdapter model;
+  ToolRegistry tools;
+  boolean mockFlag;
+  int maxSteps;
+  GitCheckpointService checkpointService;
+  RepoMapService repoMapService;
+  SessionMcpCatalog mcpCatalog;
+  TestRunStore testRunStore;
 
   CliSession(Path projectCwd, PermissionManager permissions, AgentLoop loop) {
     this(projectCwd, permissions, loop, null);
@@ -261,6 +280,39 @@ final class CliSession {
     if (promptAssembler == null) return systemPrompt(cwd, permissions);
     PathRuleService.defaultFor(cwd).reload(cwd);
     return promptAssembler.assemble(cwd, permissions.summary());
+  }
+
+  /**
+   * 按当前配置重建适配器和循环。本轮进行中不得调用，新配置从下一轮生效。
+   */
+  void rebuildRuntime() {
+    if (config == null || tools == null) return;
+    model = ModelAdapterFactory.create(config, tools, mockFlag);
+    com.agentcode.tools.ExploreTool.bindModel(tools, model);
+    if (maxSteps <= 0) return;
+    TestRunStore tests = testRunStore == null ? new TestRunStore() : testRunStore;
+    testRunStore = tests;
+    loop = new AgentLoop(model, tools,
+        new ToolContext(workspace, permissions)
+            .withFileReviewPrompt(fileReviewPrompt)
+            .withModeController(mode)
+            .withPathRuleService(PathRuleService.defaultFor(workspace))
+            .withSecretReadPrompt(secretReadPrompt)
+            .withTestRunStore(tests)
+            .withSupportsImages(model.supportsImages()),
+        maxSteps,
+        new ConsoleAgentListener(this, model, workspace),
+        config.contextWindow());
+    loop.setTestRunStore(tests);
+    loop.setHookService(new com.agentcode.hooks.HookService());
+    loop.setMediaAttachmentResolver(new com.agentcode.tools.MediaAttachmentResolver());
+    com.agentcode.tools.ExploreTool.bindMaxSteps(tools, maxSteps);
+    if (checkpointService != null) loop.setCheckpointService(checkpointService);
+    loop.setPlanConfirmPrompt(planConfirmPrompt);
+    loop.setPromptAssembler(promptAssembler);
+    loop.setRepoMapService(repoMapService);
+    loop.setSessionMcpCatalog(mcpCatalog);
+    turns = new CliTurnExecutor(loop);
   }
 
   private String resolveResumeTarget(String requested) {

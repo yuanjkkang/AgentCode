@@ -24,9 +24,8 @@ import com.agentcode.mode.ModeController;
 import com.agentcode.mode.PlanConfirmChoice;
 import com.agentcode.mode.PlanConfirmDecision;
 import com.agentcode.mode.PlanConfirmRequest;
-import com.agentcode.model.AnthropicModelAdapter;
 import com.agentcode.model.ModelAdapter;
-import com.agentcode.model.MockModelAdapter;
+import com.agentcode.model.ModelAdapterFactory;
 import com.agentcode.permissions.PermissionDecision;
 import com.agentcode.permissions.CommandApprovalDecision;
 import com.agentcode.permissions.CommandApprovalRequest;
@@ -118,6 +117,8 @@ public class TuiApp {
     private Path cwd;
     private final int maxSteps;
     private RuntimeConfig config;
+    /** 启动参数 {@code --mock}。为 true 时显示名和适配器都保持 Mock。 */
+    private boolean mockFlag;
     private final GitCheckpointService checkpointService;
     private final SystemPromptAssembler promptAssembler;
     private final RepoMapService repoMapService;
@@ -355,7 +356,16 @@ public class TuiApp {
     }
 
     String modelName() {
-        return config != null ? config.model() : "unknown";
+        return com.agentcode.config.ModelDisplay.modelName(config, mockFlag);
+    }
+
+    String protocolName() {
+        return com.agentcode.config.ModelDisplay.protocolName(config, mockFlag);
+    }
+
+    /** 启动参数 {@code --mock}。切换模型后仍强制走 Mock。 */
+    public void applyMockFlag(boolean mockFlag) {
+        this.mockFlag = mockFlag;
     }
 
     Path cwd() {
@@ -1323,7 +1333,16 @@ public class TuiApp {
                     } catch (Exception ignored) {
                     }
                 } else {
-                    addEntry(new TranscriptEntry.Assistant(nextEntryId++, "Error: " + e.getMessage()));
+                    var failure = com.agentcode.core.TurnFailureText.from(
+                            e, config == null ? null : config.authToken());
+                    String failureText = failure.display();
+                    messages.add(new ChatMessage.AssistantMessage(failureText));
+                    addEntry(new TranscriptEntry.Assistant(nextEntryId++, failureText));
+                    try {
+                        sessions.save(sessionId, messages, savedCount);
+                        savedCount = messages.size();
+                    } catch (Exception ignored) {
+                    }
                 }
             } finally {
                 mode.endTurn();
@@ -1659,20 +1678,50 @@ public class TuiApp {
             addEntry(new TranscriptEntry.Assistant(nextEntryId++, "Usage: /model <name>"));
             return;
         }
+        if (isBusy) {
+            addEntry(new TranscriptEntry.Assistant(nextEntryId++, "本轮仍在进行，请等本轮结束后再切换模型。"));
+            return;
+        }
         config = config.withModel(modelName);
-        model = "mock".equalsIgnoreCase(config.model())
-                ? new MockModelAdapter()
-                : new AnthropicModelAdapter(config, tools);
-        com.agentcode.tools.ExploreTool.bindModel(tools, model);
-        loop = newAgentLoop();
+        rebuildAdapterAndLoop();
+        String display = modelName();
         try {
             ConfigLoader.writeUserSettings(config);
             addEntry(new TranscriptEntry.Assistant(nextEntryId++,
-                    "Switched model to " + config.model() + " and saved to " + RuntimeConfig.homeDir().resolve("settings.json")));
+                    "Switched model to " + display + " and saved to " + RuntimeConfig.homeDir().resolve("settings.json")));
         } catch (Exception error) {
             addEntry(new TranscriptEntry.Assistant(nextEntryId++,
-                    "Switched model to " + config.model() + ", but could not save settings: " + error.getMessage()));
+                    "Switched model to " + display + ", but could not save settings: " + error.getMessage()));
         }
+    }
+
+    /** 切换协议并重建适配器。本轮进行中拒绝，新配置从下一轮生效。 */
+    void switchProtocol(String input) {
+        if (isBusy) {
+            addEntry(new TranscriptEntry.Assistant(nextEntryId++, "本轮仍在进行，请等本轮结束后再切换协议。"));
+            return;
+        }
+        var result = com.agentcode.command.ProtocolCommands.handle(input, config);
+        if (result.updatedConfig() == null) {
+            addEntry(new TranscriptEntry.Assistant(nextEntryId++, result.message()));
+            return;
+        }
+        config = result.updatedConfig();
+        rebuildAdapterAndLoop();
+        try {
+            ConfigLoader.writeUserSettings(config);
+            addEntry(new TranscriptEntry.Assistant(nextEntryId++,
+                    result.message() + " and saved to " + RuntimeConfig.homeDir().resolve("settings.json")));
+        } catch (Exception error) {
+            addEntry(new TranscriptEntry.Assistant(nextEntryId++,
+                    result.message() + ", but could not save settings: " + error.getMessage()));
+        }
+    }
+
+    private void rebuildAdapterAndLoop() {
+        model = ModelAdapterFactory.create(config, tools, mockFlag);
+        com.agentcode.tools.ExploreTool.bindModel(tools, model);
+        loop = newAgentLoop();
     }
 
     /**
@@ -2504,6 +2553,16 @@ public class TuiApp {
         configureExecutionWorkspace(projectCwd);
         if (sessions == null) sessions = new SessionStore(projectCwd);
         if (sessionId == null) sessionId = UUID.randomUUID().toString().substring(0, 8);
+        if (messages.isEmpty()) {
+            messages.add(new ChatMessage.SystemMessage(systemPrompt()));
+            savedCount = 1;
+        }
+    }
+
+    /** 测试入口：提交一行输入，走与交互相同的命令和本轮循环。 */
+    void submitText(String text) {
+        input = text == null ? "" : text;
+        submitInput();
     }
 
     /**

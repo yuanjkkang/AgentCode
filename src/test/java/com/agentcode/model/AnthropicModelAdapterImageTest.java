@@ -100,7 +100,7 @@ class AnthropicModelAdapterImageTest {
       try {
         adapter.next(List.of(new ChatMessage.UserMessage("look")));
       } catch (IllegalStateException error) {
-        assertTrue(error.getMessage().contains("当前模型不能看图"), error.getMessage());
+        assertTrue(error.getMessage().contains("看图失败，不是文件损坏"), error.getMessage());
       }
       assertTrue(adapter.supportsImages(), "一次图片拒绝不能改掉共享适配器的看图能力");
     } finally {

@@ -252,6 +252,27 @@ class HeadlessRunnerTest {
   }
 
   @Test
+  void modelFailureWritesReasonAndNextStep() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-headless-model-fail");
+    HeadlessRunner.Outcome outcome = HeadlessRunner.run(cwd, new FailingModel(), parsed("问答", null, "text"), 8);
+
+    assertEquals(1, outcome.exitCode());
+    assertTrue(outcome.stderr().contains("HTTP 401"), outcome.stderr());
+    assertTrue(outcome.stderr().contains("密钥"), outcome.stderr());
+  }
+
+  @Test
+  void maxStepsStillExitsRuntime() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-headless-max-steps");
+    HeadlessRunner.Outcome outcome = HeadlessRunner.run(cwd, new AlwaysToolModel(), parsed("一直调用工具", "edit", "text"), 1);
+
+    assertEquals(1, outcome.exitCode());
+    assertTrue(outcome.stdout().contains("步数上限") || outcome.stderr().contains("步数上限")
+        || outcome.stdout().contains("Reached maximum tool step limit"),
+        outcome.stdout() + outcome.stderr());
+  }
+
+  @Test
   void missingResumeFailsClosed() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-headless-missing-resume");
     HeadlessRunner.Outcome outcome = HeadlessRunner.run(
@@ -451,6 +472,29 @@ class HeadlessRunnerTest {
             null);
       }
       return new AgentStep.AssistantStep("已经根据已有信息作答", AgentStep.Kind.FINAL, null);
+    }
+  }
+
+  private static final class FailingModel implements ModelAdapter {
+    @Override
+    public AgentStep next(List<ChatMessage> messages) {
+      throw new IllegalStateException("模型请求失败：HTTP 401 unauthorized");
+    }
+  }
+
+  private static final class AlwaysToolModel implements ModelAdapter {
+    @Override
+    public AgentStep next(List<ChatMessage> messages) {
+      return next(messages, AgentLoopListener.NOOP, List.of());
+    }
+
+    @Override
+    public AgentStep next(List<ChatMessage> messages, AgentLoopListener listener, List<ToolDefinition> visibleTools) {
+      return new AgentStep.ToolCallsStep(
+          List.of(new ToolCall(UUID.randomUUID().toString(), "list_files", MAPPER.createObjectNode())),
+          "",
+          AgentStep.ContentKind.PROGRESS,
+          null);
     }
   }
 }

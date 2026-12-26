@@ -41,6 +41,63 @@ class CliCommandsTest {
     assertTrue(text.contains("/help"));
     assertTrue(text.contains("/compact"));
     assertTrue(text.contains("/exit"));
+    assertTrue(text.contains("/model <name>"));
+  }
+
+  @Test
+  void modelCommandShowsDisplayNameAndSwitchReturnsNewConfig() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-cli-model");
+    PermissionManager permissions = new PermissionManager(cwd);
+    var tools = DefaultTools.create();
+    var session = new CliSession(cwd, permissions,
+        new AgentLoop(new MockModelAdapter(), tools, new ToolContext(cwd, permissions), 4));
+    RuntimeConfig config = RuntimeConfig.DEFAULTS.withModel("deepseek-flash");
+    session.mockFlag = true;
+
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    PrintStream original = System.out;
+    CliCommands.Outcome switched;
+    try {
+      System.setOut(new PrintStream(output));
+      assertEquals(CliCommands.Result.HANDLED, CliCommands.execute(
+          "/model", session, tools, new MockModelAdapter(), config, cwd));
+      switched = CliCommands.executeWithConfig(
+          "/model other-model", session, tools, new MockModelAdapter(), config, cwd, null);
+    } finally {
+      System.setOut(original);
+    }
+
+    String text = output.toString();
+    assertTrue(text.contains("mock"), text);
+    assertEquals(CliCommands.Result.HANDLED, switched.result());
+    assertEquals("other-model", switched.updatedConfig().model());
+  }
+
+  @Test
+  void protocolCommandSwitchesAndRejectsUnknownValues() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-cli-protocol");
+    PermissionManager permissions = new PermissionManager(cwd);
+    var tools = DefaultTools.create();
+    var session = new CliSession(cwd, permissions,
+        new AgentLoop(new MockModelAdapter(), tools, new ToolContext(cwd, permissions), 4));
+
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    PrintStream original = System.out;
+    CliCommands.Outcome switched;
+    CliCommands.Outcome rejected;
+    try {
+      System.setOut(new PrintStream(output));
+      switched = CliCommands.executeWithConfig(
+          "/protocol openai", session, tools, new MockModelAdapter(), RuntimeConfig.DEFAULTS, cwd, null);
+      rejected = CliCommands.executeWithConfig(
+          "/protocol gemini", session, tools, new MockModelAdapter(), RuntimeConfig.DEFAULTS, cwd, null);
+    } finally {
+      System.setOut(original);
+    }
+
+    assertEquals(com.agentcode.config.ModelProtocol.OPENAI, switched.updatedConfig().protocol());
+    assertEquals(null, rejected.updatedConfig());
+    assertTrue(output.toString().contains("anthropic"), output.toString());
   }
 
   @Test

@@ -156,7 +156,8 @@ public final class ReflectionService {
     ChatMessage last = messages.getLast();
     if (last instanceof ChatMessage.AssistantMessage am
         && am.content() != null
-        && am.content().contains("Reached maximum tool step limit")) {
+        && (am.content().contains("Reached maximum tool step limit")
+            || am.content().contains("本轮达到步数上限"))) {
       return ReflectionTrigger.MAX_STEPS;
     }
 

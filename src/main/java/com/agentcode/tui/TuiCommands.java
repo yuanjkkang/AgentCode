@@ -47,6 +47,7 @@ final class TuiCommands {
     if (text.startsWith("/mcp")) { handleMcp(text, app); return true; }
     if (text.equals("/model")) { app.addEntry(assistant(app.nextEntryId(), app.modelName())); return true; }
     if (text.startsWith("/model ")) { app.switchModel(text.substring("/model ".length()).trim()); return true; }
+    if (text.equals("/protocol") || text.startsWith("/protocol ")) { app.switchProtocol(text); return true; }
     if (tryLocalShortcut(text, app)) return true;
     if (text.equals("/memory") || text.startsWith("/memory ")) {
       app.addEntry(assistant(app.nextEntryId(), SlashCommandHandlers.runMemory(
@@ -113,6 +114,8 @@ final class TuiCommands {
     return "workspace=" + app.cwd()
         + "\nsession=" + app.sessionId()
         + "\nmode=" + app.modeLabel()
+        + "\nmodel=" + app.modelName()
+        + "\nprotocol=" + app.protocolName()
         + "\nsandbox=" + app.sandboxLabel()
         + "\ntools=" + app.toolCount()
         + "\nskills=" + (app.skillCount() >= 0 ? app.skillCount() : "?")

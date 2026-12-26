@@ -2,9 +2,7 @@ package com.agentcode.cli;
 
 import com.agentcode.config.ConfigLoader;
 import com.agentcode.config.LegacyNameNotice;
-import com.agentcode.core.AgentLoop;
 import com.agentcode.core.ChatMessage;
-import com.agentcode.tool.ToolContext;
 import com.agentcode.tui.TuiApp;
 import com.agentcode.fs.CanonicalPath;
 import java.nio.charset.Charset;
@@ -125,6 +123,7 @@ public class AgentCodeCli implements Callable<Integer> {
       TuiApp app = new TuiApp(runtime.tools(), runtime.model(), cwd, maxSteps, runtime.config(),
           runtime.checkpointService(), runtime.promptAssembler(), runtime.repoMapService(),
           runtime.mcpCatalog());
+      app.applyMockFlag(mock);
       app.applyStartupMode(launch.mode());
       app.showLegacyNameNotice(legacyNotice);
       app.run();
@@ -229,7 +228,16 @@ public class AgentCodeCli implements Callable<Integer> {
       session.persistMode();
     }
 
-    System.out.println("AgentCode (" + runtime.config().model() + "). Type /help, /tools, /status, or /exit.");
+    session.config = runtime.config();
+    session.model = runtime.model();
+    session.tools = runtime.tools();
+    session.mockFlag = mock;
+    session.maxSteps = maxSteps;
+    session.checkpointService = runtime.checkpointService();
+    session.repoMapService = runtime.repoMapService();
+    session.mcpCatalog = runtime.mcpCatalog();
+    System.out.println("AgentCode (" + com.agentcode.config.ModelDisplay.modelName(session.config, mock)
+        + "). Type /help, /tools, /status, or /exit.");
     try (CliInput cliInput = CliInputs.open()) {
       session.permissionPrompt = new CliPermissionPrompt(cliInput.terminal());
       session.fileReviewPrompt = new ConsoleFileReviewPrompt(cliInput.terminal());
@@ -241,38 +249,25 @@ public class AgentCodeCli implements Callable<Integer> {
       session.mode.bindPermissions(session.permissions);
       System.out.println("当前模式：" + session.mode.current().label()
           + "。可用 /mode 查看五种模式，或用 /mode plan、/mode readonly、/mode ask、/mode edit、/mode ask-all 切换。");
+      System.out.println("当前模型：" + com.agentcode.config.ModelDisplay.modelName(session.config, mock));
+      System.out.println("当前协议：" + com.agentcode.config.ModelDisplay.protocolName(session.config, mock));
       System.out.println("隔离状态：" + com.agentcode.sandbox.SandboxLabels.current());
-      var tests = new com.agentcode.tool.TestRunStore();
-      session.loop = new AgentLoop(runtime.model(), runtime.tools(),
-          new ToolContext(boundWorkspace, session.permissions)
-              .withFileReviewPrompt(session.fileReviewPrompt)
-              .withModeController(session.mode)
-              .withPathRuleService(com.agentcode.fs.PathRuleService.defaultFor(boundWorkspace))
-              .withSecretReadPrompt(session.secretReadPrompt)
-              .withTestRunStore(tests)
-              .withSupportsImages(runtime.model().supportsImages()), maxSteps,
-          new ConsoleAgentListener(session, runtime.model(), boundWorkspace),
-          runtime.config().contextWindow());
-      session.loop.setTestRunStore(tests);
-      session.loop.setHookService(new com.agentcode.hooks.HookService());
-      session.loop.setMediaAttachmentResolver(new com.agentcode.tools.MediaAttachmentResolver());
-      com.agentcode.tools.ExploreTool.bindMaxSteps(runtime.tools(), maxSteps);
-      session.loop.setCheckpointService(runtime.checkpointService());
-      session.loop.setPlanConfirmPrompt(session.planConfirmPrompt);
-      session.loop.setPromptAssembler(runtime.promptAssembler());
-      session.loop.setRepoMapService(runtime.repoMapService());
-      session.loop.setSessionMcpCatalog(runtime.mcpCatalog());
-      session.turns = new CliTurnExecutor(session.loop);
+      session.testRunStore = new com.agentcode.tool.TestRunStore();
+      session.rebuildRuntime();
       while (true) {
         String line = cliInput.readLine("[" + session.mode.current().label() + "] > ");
         if (line == null) break;
         String input = line.trim();
         if (input.isBlank()) continue;
-        CliCommands.Result commandResult = CliCommands.execute(
-            input, session, runtime.tools(), runtime.model(), runtime.config(), runtime.cwd(),
-            runtime.mcpCatalog());
-        if (commandResult == CliCommands.Result.EXIT) break;
-        if (commandResult == CliCommands.Result.HANDLED) continue;
+        CliCommands.Outcome commandResult = CliCommands.executeWithConfig(
+            input, session, session.tools, session.model, session.config, runtime.cwd(),
+            session.mcpCatalog);
+        if (commandResult.result() == CliCommands.Result.EXIT) break;
+        if (commandResult.updatedConfig() != null) {
+          applyCliModelSwitch(session, commandResult.updatedConfig());
+          continue;
+        }
+        if (commandResult.result() == CliCommands.Result.HANDLED) continue;
         runUserTurn(session, input, cliInput);
       }
     } catch (Exception error) {
@@ -280,7 +275,21 @@ public class AgentCodeCli implements Callable<Integer> {
     }
   }
 
-  private static void runUserTurn(CliSession session, String input, CliInput cliInput) throws Exception {
+  /**
+   * 切换模型后重建循环。保存失败时仍保留本次切换，并说明未能写入。
+   */
+  private static void applyCliModelSwitch(CliSession session, com.agentcode.config.RuntimeConfig updated) {
+    session.config = updated;
+    session.rebuildRuntime();
+    try {
+      ConfigLoader.writeUserSettings(updated);
+      System.out.println("Saved to " + com.agentcode.config.RuntimeConfig.homeDir().resolve("settings.json"));
+    } catch (Exception error) {
+      System.out.println("Switched model, but could not save settings: " + error.getMessage());
+    }
+  }
+
+  static void runUserTurn(CliSession session, String input, CliInput cliInput) throws Exception {
     session.mode.beginTurn();
     com.agentcode.fs.PathRuleService.defaultFor(session.workspace).reload(session.workspace);
     if (session.permissionPrompt != null) session.permissionPrompt.reset();
@@ -301,15 +310,24 @@ public class AgentCodeCli implements Callable<Integer> {
       if (session.commandApprovalPrompt != null) session.commandApprovalPrompt.cancel();
       session.turns.cancel();
     });
+    boolean printedFailure = false;
     try {
       session.messages = new ArrayList<>(session.turns.runTurn(session.messages));
+    } catch (Exception error) {
+      // 本轮失败后留在当前会话，打印原因和下一步，不把异常抛回进程入口。
+      var failure = com.agentcode.core.TurnFailureText.from(
+          error, session.config == null ? null : session.config.authToken());
+      System.out.println(failure.reason());
+      System.out.println(failure.nextStep());
+      session.messages.add(new ChatMessage.AssistantMessage(failure.display()));
+      printedFailure = true;
     } finally {
       cliInput.clearInterruptHandler();
       session.mode.endTurn();
       session.persistMode();
     }
     session.save();
-    if (!session.consoleStreamedThisTurn) {
+    if (!printedFailure && !session.consoleStreamedThisTurn) {
       session.messages.stream()
           .filter(ChatMessage.AssistantMessage.class::isInstance)
           .map(ChatMessage.AssistantMessage.class::cast)

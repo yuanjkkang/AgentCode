@@ -6,6 +6,8 @@ import java.nio.file.Files;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ConfigLoaderTest {
   /** 供更名测试在独立进程里读取当前配置中的 Key。 */
@@ -39,6 +41,48 @@ class ConfigLoaderTest {
       assertEquals(2048, loaded.maxOutputTokens());
       assertEquals(2, loaded.maxRetries());
       assertEquals(900, loaded.modelTimeoutSeconds());
+      assertEquals(com.agentcode.config.ModelProtocol.ANTHROPIC, loaded.protocol());
+      assertEquals(false, loaded.openaiSupportsImages());
+    } finally {
+      if (previousHome == null) {
+        System.clearProperty("agentcode.home");
+      } else {
+        System.setProperty("agentcode.home", previousHome);
+      }
+    }
+  }
+
+  @Test
+  void missingProtocolStaysAnthropic() throws Exception {
+    String previousHome = System.getProperty("agentcode.home");
+    java.nio.file.Path home = Files.createTempDirectory("agentcode-config-protocol-home");
+    try {
+      System.setProperty("agentcode.home", home.toString());
+      Files.writeString(home.resolve("settings.json"), """
+          {"model":"claude-test","baseUrl":"https://example.test"}
+          """);
+
+      RuntimeConfig loaded = new ConfigLoader().load();
+      assertEquals(com.agentcode.config.ModelProtocol.ANTHROPIC, loaded.protocol());
+    } finally {
+      if (previousHome == null) System.clearProperty("agentcode.home");
+      else System.setProperty("agentcode.home", previousHome);
+    }
+  }
+
+  @Test
+  void unknownProtocolFailsClosed() throws Exception {
+    String previousHome = System.getProperty("agentcode.home");
+    java.nio.file.Path home = Files.createTempDirectory("agentcode-config-bad-protocol");
+    try {
+      System.setProperty("agentcode.home", home.toString());
+      Files.writeString(home.resolve("settings.json"), """
+          {"model":"claude-test","protocol":"gemini"}
+          """);
+
+      IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+          () -> new ConfigLoader().load());
+      assertTrue(error.getMessage().contains("anthropic"));
     } finally {
       if (previousHome == null) {
         System.clearProperty("agentcode.home");

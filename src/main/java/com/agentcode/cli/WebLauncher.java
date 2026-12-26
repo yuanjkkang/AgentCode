@@ -46,6 +46,7 @@ final class WebLauncher {
           assembled.promptAssembler(), assembled.repoMapService(), assembled.mcpCatalog());
     };
     try (AgentCodeWebServer webServer = new AgentCodeWebServer(workspaceFactory.create(cwd), workspaceFactory)) {
+      webServer.applyMockFlag(mock);
       webServer.applyStartupMode(startupMode);
       int port = webServer.start(webPort);
       String webUrl = "http://127.0.0.1:" + port + "/";

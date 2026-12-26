@@ -31,6 +31,13 @@ import java.util.UUID;
 final class CliCommands {
   enum Result { EXIT, HANDLED, NOT_COMMAND }
 
+  /** 命令结果。{@code updatedConfig} 非空表示入口需要按新配置重建循环。 */
+  record Outcome(Result result, RuntimeConfig updatedConfig) {
+    static Outcome of(Result result) {
+      return new Outcome(result, null);
+    }
+  }
+
   private CliCommands() {
   }
 
@@ -60,10 +67,22 @@ final class CliCommands {
       Path projectCwd,
       SessionMcpCatalog catalog
   ) throws Exception {
-    if ("/exit".equals(input)) return Result.EXIT;
+    return executeWithConfig(input, session, tools, model, runtime, projectCwd, catalog).result();
+  }
+
+  static Outcome executeWithConfig(
+      String input,
+      CliSession session,
+      ToolRegistry tools,
+      ModelAdapter model,
+      RuntimeConfig runtime,
+      Path projectCwd,
+      SessionMcpCatalog catalog
+  ) throws Exception {
+    if ("/exit".equals(input)) return Outcome.of(Result.EXIT);
     if ("/help".equals(input)) {
       System.out.println(SlashCommandCatalog.cliHelpText());
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if ("/tools".equals(input)) {
       tools.list().forEach(tool -> System.out.println(tool.name() + ": " + tool.description()));
@@ -71,86 +90,103 @@ final class CliCommands {
         catalog.toolsFor(session.workspace).forEach(tool ->
             System.out.println(tool.name() + ": " + tool.description()));
       }
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if ("/skills".equals(input)) {
       printSkills(session.workspace);
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if ("/sessions".equals(input)) {
       printSessions(session.sessions);
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if ("/projects".equals(input)) {
       printProjects();
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if ("/mcp".equals(input)) {
       printMcp(session.workspace, catalog);
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if (input.equals("/memory") || input.startsWith("/memory ")) {
       System.out.println(SlashCommandHandlers.runMemory(
           input, tools, new ToolContext(session.workspace, session.permissions)));
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if ("/model".equals(input)) {
-      System.out.println(runtime.model());
-      return Result.HANDLED;
+      System.out.println(com.agentcode.config.ModelDisplay.modelName(runtime, session.mockFlag));
+      return Outcome.of(Result.HANDLED);
+    }
+    if (com.agentcode.command.ProtocolCommands.isProtocolCommand(input)) {
+      var protocolResult = com.agentcode.command.ProtocolCommands.handle(input, runtime);
+      System.out.println(protocolResult.message());
+      return new Outcome(Result.HANDLED, protocolResult.updatedConfig());
+    }
+    if (input.startsWith("/model ")) {
+      String name = input.substring("/model ".length()).trim();
+      if (name.isBlank()) {
+        System.out.println("Usage: /model <name>");
+        return Outcome.of(Result.HANDLED);
+      }
+      RuntimeConfig updated = runtime.withModel(name);
+      System.out.println("Switched model to " + com.agentcode.config.ModelDisplay.modelName(updated, session.mockFlag));
+      return new Outcome(Result.HANDLED, updated);
     }
     if (input.startsWith("/todo")) {
       System.out.println(SlashCommandHandlers.runTodo(input, session.workspace));
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if ("/status".equals(input)) {
       var stats = TokenEstimator.compute(session.messages, 200_000);
       int toolCount = tools.list().size() + (catalog == null ? 0 : catalog.toolsFor(session.workspace).size());
       System.out.println("cwd=" + session.workspace + ", session=" + session.sessionId + ", tools=" + toolCount
           + ", mode=" + session.mode.current().label()
+          + ", model=" + com.agentcode.config.ModelDisplay.modelName(runtime, session.mockFlag)
+          + ", protocol=" + com.agentcode.config.ModelDisplay.protocolName(runtime, session.mockFlag)
           + ", sandbox=" + com.agentcode.sandbox.SandboxLabels.current()
           + ", ctx=" + stats.estimatedTokens() + " est tokens, level=" + stats.warningLevel());
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if (ModeCommands.isModeCommand(input)) {
       String before = session.mode.current().name();
       System.out.println(ModeCommands.handle(input, session.mode));
       if (!before.equals(session.mode.current().name())) session.persistMode();
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if ("/worktrees".equals(input)) {
       printWorktrees(projectCwd);
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if ("/compact".equals(input)) {
       compact(session, session.workspace, model);
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if ("/new".equals(input)) {
       startNewSession(session, session.workspace);
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if (input.startsWith("/resume ")) {
       resumeSession(session, session.workspace, input.substring("/resume ".length()).trim());
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if ("/fork".equals(input)) {
       forkSession(session);
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if (input.startsWith("/rename ")) {
       renameSession(session, input.substring("/rename ".length()).trim());
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if ("/config-paths".equals(input)) {
       System.out.println("home=" + RuntimeConfig.homeDir());
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
     if ("/permissions".equals(input)) {
       System.out.println(session.permissions.describePermissions());
       System.out.println("mode=" + session.mode.current().label());
-      return Result.HANDLED;
+      return Outcome.of(Result.HANDLED);
     }
-    return Result.NOT_COMMAND;
+    return Outcome.of(Result.NOT_COMMAND);
   }
 
   private static void printSkills(Path cwd) {

@@ -7,9 +7,8 @@ import com.agentcode.fs.PathRuleService;
 import com.agentcode.git.GitCheckpointService;
 import com.agentcode.instructions.SystemPromptAssembler;
 import com.agentcode.mcp.SessionMcpCatalog;
-import com.agentcode.model.AnthropicModelAdapter;
-import com.agentcode.model.MockModelAdapter;
 import com.agentcode.model.ModelAdapter;
+import com.agentcode.model.ModelAdapterFactory;
 import com.agentcode.permissions.PermissionManager;
 import com.agentcode.tool.ToolRegistry;
 import com.agentcode.tools.DefaultTools;
@@ -47,9 +46,7 @@ final class RuntimeAssembler {
     SessionMcpCatalog mcpCatalog = new SessionMcpCatalog();
     // 先建不含 explore 的工具表给模型适配器，再装配探索运行器和生产工具表。
     ToolRegistry bootstrapTools = DefaultTools.create(services, mcpCatalog);
-    ModelAdapter model = mock || "mock".equalsIgnoreCase(config.model())
-        ? new MockModelAdapter()
-        : new AnthropicModelAdapter(config, bootstrapTools);
+    ModelAdapter model = ModelAdapterFactory.create(config, bootstrapTools, mock);
     var explore = new com.agentcode.tools.ExploreTool(new com.agentcode.subagent.SubagentRunner(model, 128));
     ToolRegistry tools = DefaultTools.create(services, mcpCatalog, explore);
     RepoMapService repoMapService = services.repoMapService();

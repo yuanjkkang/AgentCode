@@ -58,6 +58,8 @@ public class ConfigLoader {
     json.put("modelTimeoutSeconds", config.modelTimeoutSeconds());
     json.put("contextWindow", config.contextWindow());
     json.put("stripThinking", config.stripThinking());
+    json.put("protocol", config.protocol().protocolValue());
+    json.put("openaiSupportsImages", config.openaiSupportsImages());
     Files.writeString(path, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(json) + "\n");
   }
 
@@ -66,13 +68,21 @@ public class ConfigLoader {
   }
 
   private static RuntimeConfig fromEnvironment() {
-    return RuntimeConfig.DEFAULTS
+    RuntimeConfig config = RuntimeConfig.DEFAULTS
         .withModel(env("AGENTCODE_MODEL"))
         .withBaseUrl(env("AGENTCODE_BASE_URL"))
         .withAuthToken(env("AGENTCODE_AUTH_TOKEN"))
         .withModelTimeoutSeconds(envInt("AGENTCODE_MODEL_TIMEOUT_SECONDS", 0))
         .withContextWindow(envInt("AGENTCODE_CONTEXT_WINDOW", 0))
         .withStripThinking(envBool("AGENTCODE_STRIP_THINKING"));
+    String protocol = env("AGENTCODE_PROTOCOL");
+    if (protocol != null) {
+      config = config.withProtocol(ModelProtocol.fromProtocolValue(protocol));
+    }
+    if (env("AGENTCODE_OPENAI_SUPPORTS_IMAGES") != null) {
+      config = config.withOpenaiSupportsImages(envBool("AGENTCODE_OPENAI_SUPPORTS_IMAGES"));
+    }
+    return config;
   }
 
   private static String env(String name) {
@@ -80,35 +90,47 @@ public class ConfigLoader {
     return value == null || value.isBlank() ? null : value.trim();
   }
 
-  private static RuntimeConfig fromFile(Path path) {
-    if (!Files.exists(path)) {
-      return RuntimeConfig.DEFAULTS;
-    }
-    try {
-      JsonNode json = MAPPER.readTree(path.toFile());
-      return new RuntimeConfig(
-          text(json, "model", null),
-          text(json, "baseUrl", null),
-          text(json, "authToken", null),
-          integer(json, "maxOutputTokens", 0),
-          integer(json, "maxRetries", -1),
-          integer(json, "modelTimeoutSeconds", 0),
-          integer(json, "contextWindow", 0),
-          json.path("stripThinking").asBoolean(false));
-    } catch (Exception error) {
-      return RuntimeConfig.DEFAULTS;
-    }
+  private static RuntimeConfig fromFile(Path path, JsonNode json) {
+    RuntimeConfig overlay = new RuntimeConfig(
+        text(json, "model", null),
+        text(json, "baseUrl", null),
+        text(json, "authToken", null),
+        integer(json, "maxOutputTokens", 0),
+        integer(json, "maxRetries", -1),
+        integer(json, "modelTimeoutSeconds", 0),
+        integer(json, "contextWindow", 0),
+        json.path("stripThinking").asBoolean(false),
+        json.has("protocol") ? ModelProtocol.fromProtocolValue(json.path("protocol").asText()) : null,
+        json.path("openaiSupportsImages").asBoolean(false));
+    return overlay;
   }
 
   private static RuntimeConfig mergeFile(RuntimeConfig base, Path path) {
     if (!Files.exists(path)) return base;
+    JsonNode json;
     try {
-      JsonNode json = MAPPER.readTree(path.toFile());
-      RuntimeConfig overlay = fromFile(path);
+      json = MAPPER.readTree(path.toFile());
+    } catch (Exception ignored) {
+      return base;
+    }
+    // 协议无法识别必须失败关闭，不能走读文件失败后的忽略路径。
+    if (json.has("protocol") && !json.path("protocol").asText("").isBlank()) {
+      ModelProtocol.fromProtocolValue(json.path("protocol").asText());
+    }
+    try {
+      RuntimeConfig overlay = fromFile(path, json);
       if (!json.has("stripThinking")) {
         overlay = overlay.withStripThinking(base.stripThinking());
       }
+      if (!json.has("openaiSupportsImages")) {
+        overlay = overlay.withOpenaiSupportsImages(base.openaiSupportsImages());
+      }
+      if (!json.has("protocol") || json.path("protocol").asText("").isBlank()) {
+        overlay = overlay.withProtocol(base.protocol());
+      }
       return base.merge(overlay);
+    } catch (IllegalArgumentException error) {
+      throw error;
     } catch (Exception ignored) {
       return base;
     }

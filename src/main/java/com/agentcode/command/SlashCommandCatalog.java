@@ -18,6 +18,7 @@ public final class SlashCommandCatalog {
       command("/status", "Show workspace, session, and context stats"),
       command("/worktrees", "List Git worktrees for this repository"),
       command("/model", "Show or switch active model"),
+      command("/protocol", "Show or switch model protocol"),
       command("/mcp", "Show MCP server and tool status"),
       command("/memory", "List, add, or delete persistent memories"),
       command("/todo", "List grouped todo tasks, or add, update, or delete them"),
@@ -37,7 +38,9 @@ public final class SlashCommandCatalog {
   private static final List<SlashCommand> CLI_ONLY = List.of(
       command("/projects", "List projects with saved sessions"),
       command("/resume <id>", "Load a saved session by id"),
-      command("/todo active", "List recent unfinished todo groups")
+      command("/todo active", "List recent unfinished todo groups"),
+      command("/model <name>", "Switch model and persist to user settings"),
+      command("/protocol <name>", "Switch protocol: anthropic, openai, or mock")
   );
 
   private static final List<SlashCommand> TUI_MENU_ONLY = List.of(
@@ -54,6 +57,7 @@ public final class SlashCommandCatalog {
 
   private static final List<SlashCommand> TUI_HELP_EXTRAS = List.of(
       command("/model <name>", "Switch model and persist to user settings"),
+      command("/protocol <name>", "Switch protocol: anthropic, openai, or mock"),
       command("/memory list [query]", "List persistent memories"),
       command("/memory add <type>::<title>::<content>", "Save a memory"),
       command("/memory delete <id>", "Delete a memory"),

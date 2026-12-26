@@ -6,5 +6,7 @@
   "maxRetries": 4,
   "modelTimeoutSeconds": 600,
   "contextWindow": 200000,
-  "stripThinking": true
+  "stripThinking": true,
+  "protocol": "anthropic",
+  "openaiSupportsImages": false
 }

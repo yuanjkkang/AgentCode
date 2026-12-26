@@ -13,7 +13,7 @@ import com.agentcode.core.AgentLoopListener;
 import com.agentcode.core.ChatMessage;
 import com.agentcode.core.ProviderUsage;
 import com.agentcode.model.ModelAdapter;
-import com.agentcode.model.AnthropicModelAdapter;
+import com.agentcode.model.ModelAdapterFactory;
 import com.agentcode.model.MockModelAdapter;
 import com.agentcode.reflection.ReflectionService;
 import com.agentcode.context.RepoMapService;
@@ -98,6 +98,8 @@ public final class AgentCodeWebServer implements AutoCloseable {
   /** 进程启动时的工作区。旧名字检测要同时看启动目录和当前执行目录。 */
   private java.nio.file.Path startupCwd;
   private volatile RuntimeConfig runtime;
+  /** 启动参数 {@code --mock}。显示名和保存设置后的适配器都要尊重它。 */
+  private volatile boolean mockFlag;
   private volatile ToolRegistry tools;
   private volatile ModelAdapter model;
   private volatile PermissionManager permissions;
@@ -145,6 +147,11 @@ public final class AgentCodeWebServer implements AutoCloseable {
   /** 启动参数里的 {@code --mode} 覆盖已恢复会话和随后新建的会话，并写入会话文件。 */
   public void applyStartupMode(AgentMode mode) {
     this.startupMode = mode;
+  }
+
+  /** 启动参数 {@code --mock}。界面显示 Mock，保存设置后仍走 Mock 适配器。 */
+  public void applyMockFlag(boolean mockFlag) {
+    this.mockFlag = mockFlag;
   }
 
   /** 客户端壳模式：最后一个 Web 客户端断开并超过宽限期后退出。 */
@@ -319,7 +326,12 @@ public final class AgentCodeWebServer implements AutoCloseable {
         handleGit(exchange, path); return;
       }
       if ("POST".equals(exchange.getRequestMethod()) && "/api/settings".equals(path)) {
-        json(exchange, updateSettings(MAPPER.readTree(exchange.getRequestBody()))); return;
+        try {
+          json(exchange, updateSettings(MAPPER.readTree(exchange.getRequestBody())));
+        } catch (IllegalArgumentException invalid) {
+          error(exchange, 400, invalid.getMessage());
+        }
+        return;
       }
       if ("GET".equals(exchange.getRequestMethod()) && "/api/files/content".equals(path)) {
         String requested = queryParameter(exchange.getRequestURI().getRawQuery(), "path");
@@ -471,7 +483,11 @@ public final class AgentCodeWebServer implements AutoCloseable {
   private ObjectNode settings() {
     RuntimeConfig current = runtime;
     return MAPPER.createObjectNode()
-        .put("model", current.model()).put("baseUrl", current.baseUrl())
+        .put("model", current.model())
+        .put("displayModel", com.agentcode.config.ModelDisplay.modelName(current, mockFlag || model instanceof MockModelAdapter))
+        .put("protocol", current.protocol().protocolValue())
+        .put("openaiSupportsImages", current.openaiSupportsImages())
+        .put("baseUrl", current.baseUrl())
         .put("maxOutputTokens", current.maxOutputTokens()).put("maxRetries", current.maxRetries())
         .put("modelTimeoutSeconds", current.modelTimeoutSeconds()).put("contextWindow", current.contextWindow())
         .put("stripThinking", current.stripThinking()).put("authConfigured", !current.authToken().isBlank())
@@ -483,6 +499,9 @@ public final class AgentCodeWebServer implements AutoCloseable {
     String token = body.path("clearAuthToken").asBoolean(false) ? ""
         : body.has("authToken") && !body.path("authToken").asText().isBlank()
             ? body.path("authToken").asText().trim() : current.authToken();
+    com.agentcode.config.ModelProtocol protocol = body.has("protocol")
+        ? com.agentcode.config.ModelProtocol.fromProtocolValue(body.path("protocol").asText())
+        : current.protocol();
     RuntimeConfig updated = new RuntimeConfig(
         body.path("model").asText(current.model()).trim(),
         body.path("baseUrl").asText(current.baseUrl()).trim(), token,
@@ -490,10 +509,12 @@ public final class AgentCodeWebServer implements AutoCloseable {
         nonNegative(body, "maxRetries", current.maxRetries()),
         positive(body, "modelTimeoutSeconds", current.modelTimeoutSeconds()),
         positive(body, "contextWindow", current.contextWindow()),
-        body.has("stripThinking") ? body.path("stripThinking").asBoolean() : current.stripThinking());
+        body.has("stripThinking") ? body.path("stripThinking").asBoolean() : current.stripThinking(),
+        protocol,
+        body.has("openaiSupportsImages") ? body.path("openaiSupportsImages").asBoolean() : current.openaiSupportsImages());
     ConfigLoader.writeUserSettings(updated);
     runtime = updated;
-    model = "mock".equalsIgnoreCase(updated.model()) ? new MockModelAdapter() : new AnthropicModelAdapter(updated, tools);
+    model = ModelAdapterFactory.create(updated, tools, mockFlag);
     com.agentcode.tools.ExploreTool.bindModel(tools, model);
     return settings().put("saved", true);
   }
@@ -625,7 +646,18 @@ public final class AgentCodeWebServer implements AutoCloseable {
         ReflectionService.reflectIfNeeded(c.messages, model, c.executionCwd, turnStartIndex, id);
         if (loop.isCancelled()) publish("turn_cancelled", id, MAPPER.createObjectNode().put("sessionId", id));
         publish("turn_complete", id, MAPPER.createObjectNode().put("messages", c.messages.size()));
-      } catch (Exception e) { synchronized (c) { c.running = false; c.runningAgentLoop = null; c.errors++; } ObjectNode error=MAPPER.createObjectNode().put("message", errorMessage(e)).put("type", e.getClass().getName()); if(e.getCause()!=null)error.put("cause", errorMessage(e.getCause())); publish("turn_error", id, error); }
+      } catch (Exception e) {
+        synchronized (c) { c.running = false; c.runningAgentLoop = null; c.errors++; }
+        var failure = com.agentcode.core.TurnFailureText.from(e, runtime.authToken());
+        synchronized (c) {
+          c.messages.add(new ChatMessage.AssistantMessage(failure.display()));
+          c.savedCount = persist(id, c);
+        }
+        ObjectNode error = MAPPER.createObjectNode()
+            .put("message", failure.reason())
+            .put("nextStep", failure.nextStep());
+        publish("turn_error", id, error);
+      }
       finally { c.mode.endTurn(); persistMode(c); permissionBroker.endTurn(id); reviewBroker.endTurn(id); planConfirmBroker.endTurn(id); secretReadBroker.endTurn(id); commandApprovalBroker.endTurn(id); }
     });
     return true;
@@ -654,7 +686,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
   private AgentLoopListener listenerFor(String id) {
     return new AgentLoopListener() {
       public void onContextStats(ContextStats stats) { Conversation c=conversation(id); if(c!=null)c.contextTokens=stats.estimatedTokens(); publish("context_stats", id, MAPPER.createObjectNode().put("tokens", stats.estimatedTokens()).put("limit", runtime.contextWindow())); }
-      public void onProviderUsage(ProviderUsage usage) { if (usage == null) return; publish("usage_stats", id, MAPPER.createObjectNode().put("inputTokens", usage.inputTokens()).put("outputTokens", usage.outputTokens()).put("totalTokens", usage.totalTokens()).put("cacheReadTokens", usage.cacheReadInputTokens()).put("cacheCreationTokens", usage.cacheCreationInputTokens())); }
+      public void onProviderUsage(ProviderUsage usage) { if (usage == null) return; publish("usage_stats", id, MAPPER.createObjectNode().put("inputTokens", usage.inputTokens()).put("outputTokens", usage.outputTokens()).put("totalTokens", usage.totalTokens()).put("cacheReadTokens", usage.cacheReadInputTokens()).put("cacheCreationTokens", usage.cacheCreationInputTokens()).put("source", usage.source() == null ? "unknown" : usage.source())); }
       public void onAssistantDelta(String delta) { publish("assistant_delta", id, MAPPER.createObjectNode().put("delta", delta)); }
       public void onThinkingDelta(String delta) { publish("thinking_delta", id, MAPPER.createObjectNode().put("delta", delta)); }
       public void onProgressMessage(String content) { publish("progress", id, MAPPER.createObjectNode().put("content", content).put("renderedHtml", MarkdownService.render(content))); }
@@ -671,7 +703,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
   private int persist(String id, Conversation c) { try { sessions.save(id, c.messages, c.savedCount); return c.messages.size(); } catch (Exception e) { return c.savedCount; } }
 
   private ObjectNode state() {
-    ObjectNode out=MAPPER.createObjectNode(); out.put("workspace", cwd.toString()).put("contextWindow", runtime.contextWindow()).put("gitAvailable", worktrees.available()).put("legacyNameNotice", com.agentcode.config.LegacyNameNotice.detect(startupCwd, cwd)); ArrayNode list=out.putArray("sessions");
+    ObjectNode out=MAPPER.createObjectNode(); out.put("workspace", cwd.toString()).put("contextWindow", runtime.contextWindow()).put("gitAvailable", worktrees.available()).put("legacyNameNotice", com.agentcode.config.LegacyNameNotice.detect(startupCwd, cwd)).put("model", com.agentcode.config.ModelDisplay.modelName(runtime, mockFlag || model instanceof MockModelAdapter)).put("protocol", com.agentcode.config.ModelDisplay.protocolName(runtime, mockFlag || model instanceof MockModelAdapter)); ArrayNode list=out.putArray("sessions");
     Map<Path, GitWorktreeService.WorktreeInfo> currentWorktrees = new java.util.HashMap<>();
     for (var worktree : worktrees.list()) currentWorktrees.put(worktree.path(), worktree);
     ArrayNode worktreeItems = out.putArray("worktrees");
@@ -1056,6 +1088,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
         if (afterToolError && (text.contains("[bullet:") || text.contains(".agentcode/reflections") || text.contains(".agentcode/bullets"))) { if (!hitForError) experienceHits++; hitForError = true; }
       }
       for (ProviderUsage usage : usages) {
+        if ("unknown".equals(usage.source())) continue;
         inputTokens += usage.inputTokens(); outputTokens += usage.outputTokens(); totalTokens += usage.totalTokens();
         cacheRead += usage.cacheReadInputTokens(); cacheCreation += usage.cacheCreationInputTokens();
       }

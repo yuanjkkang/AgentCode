@@ -135,7 +135,7 @@ public class AgentLoop {
       step++;
     }
 
-    state.messages.add(new ChatMessage.AssistantMessage("Reached maximum tool step limit; stopped current turn."));
+    state.messages.add(new ChatMessage.AssistantMessage("本轮达到步数上限，已停止。可缩小任务后再发。"));
     return finishTurn(state.messages);
   }
 

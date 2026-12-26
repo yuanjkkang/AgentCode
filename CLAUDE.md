@@ -5,6 +5,8 @@
 - 开发必须遵循 `instruction/design-standards.md`。实现中发现规范有问题，先优化该规范并记录，再继续改代码。
 - 每一个产品需求迭代必须同时具备产品设计文档和技术设计文档，确认后才能开发。
 - 用户确认产品设计后，先把该文档标成正式稿，再写技术设计。技术设计确认前不得开工。
+- 本项目产品迭代先读 `.cursor/skills/design-driven-delivery/SKILL.md`。
+- 改 Coding Agent 运行时再读 `.cursor/skills/coding-agent-runtime/SKILL.md`。
 - 产品设计评审站在高级产品经理角度，结合用户体验。必须改和应该改要改完并复评，直到这两类清零。
 - 文档中能用图说明的必须用图，优先流程图或时序图。
 - 真实 Token 和密钥不得写入仓库。安全问题按 `SECURITY.md` 处理。
