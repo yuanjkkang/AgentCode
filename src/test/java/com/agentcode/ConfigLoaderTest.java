@@ -1,0 +1,50 @@
+package com.agentcode;
+
+import com.agentcode.config.ConfigLoader;
+import com.agentcode.config.RuntimeConfig;
+import java.nio.file.Files;
+import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
+class ConfigLoaderTest {
+  /** 供更名测试在独立进程里读取当前配置中的 Key。 */
+  public static void main(String[] args) {
+    String token = new ConfigLoader().load().authToken();
+    System.out.print(token == null ? "" : token);
+  }
+
+  @Test
+  void writesUserSettingsThatCanBeLoaded() throws Exception {
+    String previousHome = System.getProperty("agentcode.home");
+    java.nio.file.Path home = Files.createTempDirectory("agentcode-config-home");
+    try {
+      System.setProperty("agentcode.home", home.toString());
+      RuntimeConfig config = new RuntimeConfig(
+          "claude-test",
+          "https://example.test",
+          "token",
+          2048,
+          2,
+          900,
+          200_000,
+          true);
+
+      ConfigLoader.writeUserSettings(config);
+
+      RuntimeConfig loaded = new ConfigLoader().load();
+      assertEquals("claude-test", loaded.model());
+      assertEquals("https://example.test", loaded.baseUrl());
+      assertEquals("token", loaded.authToken());
+      assertEquals(2048, loaded.maxOutputTokens());
+      assertEquals(2, loaded.maxRetries());
+      assertEquals(900, loaded.modelTimeoutSeconds());
+    } finally {
+      if (previousHome == null) {
+        System.clearProperty("agentcode.home");
+      } else {
+        System.setProperty("agentcode.home", previousHome);
+      }
+    }
+  }
+}

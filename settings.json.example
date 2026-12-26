@@ -1,0 +1,10 @@
+{
+  "baseUrl": "https://api.anthropic.com",
+  "authToken": "your-api-key",
+  "model": "your-model-name",
+  "maxOutputTokens": 4096,
+  "maxRetries": 4,
+  "modelTimeoutSeconds": 600,
+  "contextWindow": 200000,
+  "stripThinking": true
+}

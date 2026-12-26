@@ -1,0 +1,100 @@
+package com.agentcode.cli;
+
+import com.agentcode.context.CompactService;
+import com.agentcode.core.AgentLoopListener;
+import com.agentcode.core.ChatMessage;
+import com.agentcode.tool.TestRunResult;
+import com.agentcode.model.ModelAdapter;
+import com.agentcode.reflection.ReflectionService;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+
+/**
+ * {@link AgentLoop} 的 CLI 观察者。打印流式 token 和工具进度，
+ * 持久化自动压缩，并在输入线程之外做回合结束后的反思。
+ */
+final class ConsoleAgentListener implements AgentLoopListener {
+  private final CliSession session;
+  private final ModelAdapter model;
+  private final Path cwd;
+  private String lastCommandOutput = "";
+
+  ConsoleAgentListener(CliSession session, ModelAdapter model, Path cwd) {
+    this.session = session;
+    this.model = model;
+    this.cwd = cwd;
+  }
+
+  @Override
+  public void onAutoCompact(CompactService.CompactResult result) {
+    session.persistAutoCompact(result);
+    System.out.println("[compact] summarized " + result.removedCount()
+        + " messages (" + result.tokensBefore() + " -> " + result.tokensAfter() + " est tokens)");
+  }
+
+  @Override
+  public void onProgressMessage(String content) {
+    if (content != null && !content.isBlank()) {
+      System.out.println("[progress] " + content);
+    }
+  }
+
+  @Override
+  public void onAssistantDelta(String delta) {
+    if (delta != null && !delta.isEmpty()) {
+      session.consoleStreamedThisTurn = true;
+      System.out.print(delta);
+    }
+  }
+
+  @Override
+  public void onAssistantMessage(String content) {
+    if (session.consoleStreamedThisTurn) {
+      System.out.println();
+    }
+  }
+
+  @Override
+  public void onToolStart(String toolName, com.fasterxml.jackson.databind.JsonNode input) {
+    System.out.println("[tool] " + toolName + " started");
+  }
+
+  @Override
+  public void onToolResult(String toolName, String output, boolean isError) {
+    String status = isError ? "failed" : "completed";
+    int chars = output == null ? 0 : output.length();
+    System.out.println("[tool] " + toolName + " " + status + " (" + chars + " chars)");
+    if (isError && output != null && !output.isBlank()) {
+      System.out.println(output);
+    }
+    lastCommandOutput = "run_command".equals(toolName) && output != null ? output : "";
+  }
+
+  @Override
+  public void onTestResult(TestRunResult result) {
+    if (result == null) return;
+    if (lastCommandOutput != null && !lastCommandOutput.isBlank()) {
+      System.out.println(lastCommandOutput);
+    }
+    System.out.println(result.displayLine());
+    if (!result.passed() && result.summary() != null && !result.summary().isBlank()
+        && !"测试失败".equals(result.summary())
+        && (lastCommandOutput == null || !lastCommandOutput.contains(result.summary()))) {
+      System.out.println(result.summary());
+    }
+  }
+
+  @Override
+  public void onTurnComplete(List<ChatMessage> allMessages, int turnStartIndex) {
+    var messages = List.copyOf(allMessages);
+    CompletableFuture.runAsync(() -> {
+      try {
+        ReflectionService.reflectIfNeeded(messages, model, cwd, turnStartIndex)
+            .ifPresent(memory -> System.out.println("[reflection] " + memory.title()));
+      } catch (Exception error) {
+        System.err.println("[reflection] error: " + error.getMessage());
+      }
+    });
+  }
+}

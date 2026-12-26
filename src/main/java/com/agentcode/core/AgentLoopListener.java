@@ -1,0 +1,64 @@
+package com.agentcode.core;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.agentcode.context.CompactService;
+import com.agentcode.context.ContextStats;
+import com.agentcode.tool.TestRunResult;
+import java.util.List;
+
+/**
+ * 一轮 Agent 执行的观察者。各端实现它来流式输出 token、工具事件、压缩和用量，
+ * 循环本身不感知 CLI、TUI 或 Web。
+ *
+ * <p>调用方不需要回调时，使用安全缺省 {@link #NOOP}。
+ */
+public interface AgentLoopListener {
+  AgentLoopListener NOOP = new AgentLoopListener() {
+  };
+
+  default void onContextStats(ContextStats stats) {
+  }
+
+  default void onProviderUsage(ProviderUsage usage) {
+  }
+
+  default void onAutoCompact(CompactService.CompactResult result) {
+  }
+
+  default void onProgressMessage(String content) {
+  }
+
+  default void onAssistantDelta(String delta) {
+  }
+
+  default void onThinkingDelta(String delta) {
+  }
+
+  default void onAssistantMessage(String content) {
+  }
+
+  default void onToolStart(String toolName, JsonNode input) {
+  }
+
+  default void onToolResult(String toolName, String output, boolean isError) {
+  }
+
+  default void onTestResult(TestRunResult result) {
+  }
+
+  default void onExploreStart(String goal) {
+    onProgressMessage("只读探索已开始");
+  }
+
+  default void onExploreEnd(String summary) {
+    if (summary != null && !summary.isBlank()) onProgressMessage(summary);
+  }
+
+  default void onTurnComplete(List<ChatMessage> messages) {
+  }
+
+  /** @param turnStartIndex 当前轮新增的第一条消息下标 */
+  default void onTurnComplete(List<ChatMessage> allMessages, int turnStartIndex) {
+    onTurnComplete(allMessages);
+  }
+}

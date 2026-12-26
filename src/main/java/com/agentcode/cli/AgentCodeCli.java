@@ -1,0 +1,332 @@
+package com.agentcode.cli;
+
+import com.agentcode.config.ConfigLoader;
+import com.agentcode.config.LegacyNameNotice;
+import com.agentcode.core.AgentLoop;
+import com.agentcode.core.ChatMessage;
+import com.agentcode.tool.ToolContext;
+import com.agentcode.tui.TuiApp;
+import com.agentcode.fs.CanonicalPath;
+import java.nio.charset.Charset;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.concurrent.Callable;
+import picocli.CommandLine;
+
+/**
+ * 进程入口。解析参数并启动 CLI、TUI、Web 或无头任务。
+ *
+ * <p>运行时装配、会话持久化、斜杠命令和控制台输出交给相邻类，本类型只负责启动分流。
+ */
+@CommandLine.Command(name = "agentcode", mixinStandardHelpOptions = true,
+    description = "AgentCode terminal coding assistant",
+    subcommands = {McpCommand.class, SkillsCommand.class})
+public class AgentCodeCli implements Callable<Integer> {
+
+  @CommandLine.Option(names = "--tui", description = "Start the full-screen terminal UI")
+  boolean tui;
+
+  @CommandLine.Option(names = "--web", description = "Start the local Web UI")
+  boolean web;
+
+  @CommandLine.Option(names = "--web-port", defaultValue = "0", description = "Web UI port (0 chooses a free local port)")
+  int webPort;
+
+  @CommandLine.Option(names = "--mock", description = "Use the offline mock model")
+  boolean mock;
+
+  @CommandLine.Option(names = "--model", description = "Model name (overrides config and env)")
+  String modelOverride;
+
+  @CommandLine.Option(names = "--cwd", description = "Working directory (default: current dir)")
+  String cwdOverride;
+
+  @CommandLine.Option(names = "--choose-folder", description = "Choose the working directory with a folder picker before starting")
+  boolean chooseFolder;
+
+  @CommandLine.Option(names = "--client-exit", hidden = true, description = "Exit the Web server once the last connected client disconnects")
+  boolean clientExit;
+
+  @CommandLine.Option(names = "--max-steps", defaultValue = "128", description = "Maximum model/tool steps per turn")
+  int maxSteps;
+
+  @CommandLine.Option(names = "--max-tokens", description = "Max output tokens (overrides config)")
+  Integer maxTokensOverride;
+
+  @CommandLine.Option(names = "--context-window", description = "Context window size in tokens (default: 200000)")
+  Integer contextWindowOverride;
+
+  @CommandLine.Option(names = "--strip-thinking", description = "Strip thinking blocks before sending to API (Anthropic: true, DeepSeek: false)")
+  boolean stripThinkingOverride;
+
+  @CommandLine.Option(names = "--resume", arity = "0..1", fallbackValue = "__latest__",
+      description = "Resume the latest session, or resume a specific session id")
+  String resumeTarget;
+
+  @CommandLine.Option(names = "--fork", description = "Fork a session id and resume the fork")
+  String forkTarget;
+
+  @CommandLine.Option(names = {"-p", "--print"}, arity = "0..1", fallbackValue = "",
+      description = "Run one headless task and exit")
+  String printTask;
+
+  @CommandLine.Parameters(arity = "0..1", description = "Headless task text when -p has no value")
+  String positionalTask;
+
+  @CommandLine.Option(names = "--mode", description = "Starting mode: plan, readonly, ask, edit, ask-all")
+  String modeOverride;
+
+  @CommandLine.Option(names = "--output-format", description = "Headless output format: text or json")
+  String outputFormat;
+
+  public static void main(String[] args) {
+    System.setProperty("org.jline.terminal.disableDeprecatedProviderWarning", "true");
+    int exit = new CommandLine(new AgentCodeCli()).execute(args);
+    System.exit(exit);
+  }
+
+  @Override
+  public Integer call() {
+    HeadlessLaunch.Parsed launch = parseLaunch();
+    if (launch.usageExitCode() != 0) {
+      writeUsageFailure(launch.errorMessage());
+      return HeadlessExit.USAGE.code();
+    }
+
+    if (launch.headless() && cwdOverride != null && !cwdOverride.isBlank()) {
+      Path custom = CanonicalPath.resolve(Path.of(cwdOverride));
+      if (!Files.isDirectory(custom)) {
+        writeUsageFailure("--cwd 目录不存在：" + custom);
+        return HeadlessExit.USAGE.code();
+      }
+    }
+
+    Path cwd = WorkspacePaths.resolveWorkingDirectory(cwdOverride, chooseFolder);
+    String legacyNotice = LegacyNameNotice.detect(cwd);
+    ConfigLoader.CliOverrides overrides = new ConfigLoader.CliOverrides(modelOverride,
+        maxTokensOverride == null ? 0 : maxTokensOverride,
+        contextWindowOverride == null ? 0 : contextWindowOverride,
+        stripThinkingOverride);
+    if (launch.headless()) {
+      return runHeadless(cwd, overrides, launch);
+    }
+    if (web) {
+      if (tui) {
+        throw new CommandLine.ParameterException(new CommandLine(this), "--web and --tui cannot be used together");
+      }
+      if (!legacyNotice.isBlank()) System.err.println(legacyNotice);
+      WebLauncher.start(cwd, overrides, mock, webPort, clientExit, new CommandLine(this), launch.mode());
+      return HeadlessExit.OK.code();
+    }
+
+    RuntimeAssembler.AssembledRuntime runtime = RuntimeAssembler.assemble(cwd, overrides, mock);
+    if (tui) {
+      TuiApp app = new TuiApp(runtime.tools(), runtime.model(), cwd, maxSteps, runtime.config(),
+          runtime.checkpointService(), runtime.promptAssembler(), runtime.repoMapService(),
+          runtime.mcpCatalog());
+      app.applyStartupMode(launch.mode());
+      app.showLegacyNameNotice(legacyNotice);
+      app.run();
+      return HeadlessExit.OK.code();
+    }
+    if (!legacyNotice.isBlank()) System.err.println(legacyNotice);
+    runCli(runtime, launch.mode());
+    return HeadlessExit.OK.code();
+  }
+
+  private HeadlessLaunch.Parsed parseLaunch() {
+    boolean printRequested = printTask != null;
+    boolean stdinIsTerminal = System.console() != null;
+    HeadlessLaunch.Parsed preview = HeadlessLaunch.parse(new HeadlessLaunch.Request(
+        printRequested, printTask, positionalTask, tui, web, chooseFolder,
+        modeOverride, outputFormat, stdinIsTerminal, ""));
+    // 界面冲突、格式错误要立刻退出，不能先去读可能一直不结束的标准输入。
+    if (!printRequested || stdinIsTerminal || !isBlank(printTask) || !isBlank(positionalTask)
+        || preview.usageExitCode() == 0
+        || preview.errorMessage() == null
+        || !preview.errorMessage().contains("缺少任务")) {
+      return preview;
+    }
+    try {
+      String stdinText = new String(System.in.readAllBytes(), stdinCharset());
+      return HeadlessLaunch.parse(new HeadlessLaunch.Request(
+          printRequested, printTask, positionalTask, tui, web, chooseFolder,
+          modeOverride, outputFormat, stdinIsTerminal, stdinText));
+    } catch (Exception error) {
+      return HeadlessLaunch.Parsed.usage("无法读取标准输入中的任务文本");
+    }
+  }
+
+  /** 参数错误写到标准错误。已经指定 JSON 时，标准输出仍给一份可解析对象。 */
+  private void writeUsageFailure(String message) {
+    String text = message == null ? "" : message;
+    if (!text.isBlank()) System.err.println(text);
+    if (HeadlessLaunch.OutputFormat.fromWire(outputFormat) != HeadlessLaunch.OutputFormat.JSON) return;
+    try {
+      var json = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+      json.put("result", text);
+      json.put("sessionId", "");
+      json.put("isError", true);
+      json.putArray("deniedActions");
+      json.putArray("tests");
+      json.put("skippedDiffReview", false);
+      System.out.println(json);
+    } catch (Exception ignored) {
+      // JSON 写失败时仍保留标准错误和退出码 2。
+    }
+  }
+
+  /** 运行错误时，若调用方要 JSON，标准输出仍给一份 isError 对象。 */
+  private void writeRuntimeFailureJson(String message) {
+    if (HeadlessLaunch.OutputFormat.fromWire(outputFormat) != HeadlessLaunch.OutputFormat.JSON) return;
+    try {
+      var json = new com.fasterxml.jackson.databind.ObjectMapper().createObjectNode();
+      json.put("result", message == null ? "" : message);
+      json.put("sessionId", "");
+      json.put("isError", true);
+      json.putArray("deniedActions");
+      json.putArray("tests");
+      json.put("skippedDiffReview", false);
+      System.out.println(json);
+    } catch (Exception ignored) {
+      // JSON 写失败时仍保留标准错误和退出码 1。
+    }
+  }
+
+  private int runHeadless(Path cwd, ConfigLoader.CliOverrides overrides, HeadlessLaunch.Parsed launch) {
+    try {
+      HeadlessRunner.Outcome outcome = HeadlessRunner.run(
+          cwd, overrides, mock, launch, maxSteps, resumeTarget, forkTarget);
+      if (outcome.stderr() != null && !outcome.stderr().isEmpty()) {
+        System.err.print(outcome.stderr());
+      }
+      if (outcome.stdout() != null && !outcome.stdout().isEmpty()) {
+        System.out.print(outcome.stdout());
+        if (!outcome.stdout().endsWith("\n")) System.out.println();
+      }
+      return outcome.exitCode();
+    } catch (Exception error) {
+      String message = error.getMessage() == null ? error.toString() : error.getMessage();
+      System.err.println(message);
+      writeRuntimeFailureJson(message);
+      return HeadlessExit.RUNTIME.code();
+    }
+  }
+
+  private void runCli(RuntimeAssembler.AssembledRuntime runtime, com.agentcode.mode.AgentMode startupMode) {
+    CliSession session = new CliSession(runtime.cwd(), runtime.permissions(), null, runtime.promptAssembler());
+    session.cleanupExpiredSessions();
+    try {
+      session.resumeOrFork(resumeTarget, forkTarget);
+    } catch (Exception error) {
+      throw new CommandLine.ExecutionException(new CommandLine(this), error.getMessage(), error);
+    }
+
+    Path boundWorkspace = session.bindWorkspaceIfNeeded();
+    if (startupMode != null) {
+      session.mode.switchIdle(startupMode);
+      session.persistMode();
+    }
+
+    System.out.println("AgentCode (" + runtime.config().model() + "). Type /help, /tools, /status, or /exit.");
+    try (CliInput cliInput = CliInputs.open()) {
+      session.permissionPrompt = new CliPermissionPrompt(cliInput.terminal());
+      session.fileReviewPrompt = new ConsoleFileReviewPrompt(cliInput.terminal());
+      session.planConfirmPrompt = new ConsolePlanConfirmPrompt(cliInput.terminal());
+      session.secretReadPrompt = new ConsoleSecretReadPrompt(cliInput.terminal());
+      session.commandApprovalPrompt = new ConsoleCommandApprovalPrompt(cliInput.terminal());
+      session.permissions = session.permissions.rebind(boundWorkspace, session.permissionPrompt, session.mode,
+          session.commandApprovalPrompt, session.networkGrants);
+      session.mode.bindPermissions(session.permissions);
+      System.out.println("当前模式：" + session.mode.current().label()
+          + "。可用 /mode 查看五种模式，或用 /mode plan、/mode readonly、/mode ask、/mode edit、/mode ask-all 切换。");
+      System.out.println("隔离状态：" + com.agentcode.sandbox.SandboxLabels.current());
+      var tests = new com.agentcode.tool.TestRunStore();
+      session.loop = new AgentLoop(runtime.model(), runtime.tools(),
+          new ToolContext(boundWorkspace, session.permissions)
+              .withFileReviewPrompt(session.fileReviewPrompt)
+              .withModeController(session.mode)
+              .withPathRuleService(com.agentcode.fs.PathRuleService.defaultFor(boundWorkspace))
+              .withSecretReadPrompt(session.secretReadPrompt)
+              .withTestRunStore(tests)
+              .withSupportsImages(runtime.model().supportsImages()), maxSteps,
+          new ConsoleAgentListener(session, runtime.model(), boundWorkspace),
+          runtime.config().contextWindow());
+      session.loop.setTestRunStore(tests);
+      session.loop.setHookService(new com.agentcode.hooks.HookService());
+      session.loop.setMediaAttachmentResolver(new com.agentcode.tools.MediaAttachmentResolver());
+      com.agentcode.tools.ExploreTool.bindMaxSteps(runtime.tools(), maxSteps);
+      session.loop.setCheckpointService(runtime.checkpointService());
+      session.loop.setPlanConfirmPrompt(session.planConfirmPrompt);
+      session.loop.setPromptAssembler(runtime.promptAssembler());
+      session.loop.setRepoMapService(runtime.repoMapService());
+      session.loop.setSessionMcpCatalog(runtime.mcpCatalog());
+      session.turns = new CliTurnExecutor(session.loop);
+      while (true) {
+        String line = cliInput.readLine("[" + session.mode.current().label() + "] > ");
+        if (line == null) break;
+        String input = line.trim();
+        if (input.isBlank()) continue;
+        CliCommands.Result commandResult = CliCommands.execute(
+            input, session, runtime.tools(), runtime.model(), runtime.config(), runtime.cwd(),
+            runtime.mcpCatalog());
+        if (commandResult == CliCommands.Result.EXIT) break;
+        if (commandResult == CliCommands.Result.HANDLED) continue;
+        runUserTurn(session, input, cliInput);
+      }
+    } catch (Exception error) {
+      throw new CommandLine.ExecutionException(new CommandLine(this), error.getMessage(), error);
+    }
+  }
+
+  private static void runUserTurn(CliSession session, String input, CliInput cliInput) throws Exception {
+    session.mode.beginTurn();
+    com.agentcode.fs.PathRuleService.defaultFor(session.workspace).reload(session.workspace);
+    if (session.permissionPrompt != null) session.permissionPrompt.reset();
+    if (session.fileReviewPrompt != null) session.fileReviewPrompt.reset();
+    if (session.planConfirmPrompt != null) session.planConfirmPrompt.reset();
+    if (session.secretReadPrompt != null) session.secretReadPrompt.reset();
+    if (session.commandApprovalPrompt != null) session.commandApprovalPrompt.reset();
+    session.messages.add(new ChatMessage.UserMessage(input));
+    session.pendingUnsavedBeforeTurn = Math.max(0, session.messages.size() - session.savedCount);
+    session.consoleStreamedThisTurn = false;
+    session.turns.prepare();
+    cliInput.setInterruptHandler(() -> {
+      System.out.println("正在停止");
+      if (session.permissionPrompt != null) session.permissionPrompt.cancel();
+      if (session.fileReviewPrompt != null) session.fileReviewPrompt.cancel();
+      if (session.planConfirmPrompt != null) session.planConfirmPrompt.cancel();
+      if (session.secretReadPrompt != null) session.secretReadPrompt.cancel();
+      if (session.commandApprovalPrompt != null) session.commandApprovalPrompt.cancel();
+      session.turns.cancel();
+    });
+    try {
+      session.messages = new ArrayList<>(session.turns.runTurn(session.messages));
+    } finally {
+      cliInput.clearInterruptHandler();
+      session.mode.endTurn();
+      session.persistMode();
+    }
+    session.save();
+    if (!session.consoleStreamedThisTurn) {
+      session.messages.stream()
+          .filter(ChatMessage.AssistantMessage.class::isInstance)
+          .map(ChatMessage.AssistantMessage.class::cast)
+          .reduce((first, second) -> second)
+          .ifPresent(message -> System.out.println(message.content()));
+    }
+  }
+
+  private static boolean isBlank(String value) {
+    return value == null || value.isBlank();
+  }
+
+  public static Path projectRootForBundledBin(Path current) {
+    return WorkspacePaths.projectRootForBundledBin(current);
+  }
+
+  public static Charset stdinCharset() {
+    return CliCharsets.stdinCharset();
+  }
+}
