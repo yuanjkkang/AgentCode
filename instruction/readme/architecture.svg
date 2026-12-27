@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 680" width="1120" height="680">
+  <style>
+    text { font-family: 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Arial, sans-serif; }
+  </style>
+  <defs>
+    <marker id="arrow-blue" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#2563eb"/></marker>
+    <marker id="arrow-green" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#059669"/></marker>
+    <marker id="arrow-orange" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="#ea580c"/></marker>
+  </defs>
+  <rect width="1120" height="680" fill="#ffffff"/>
+  <text x="560" y="42" text-anchor="middle" font-size="22" font-weight="700" fill="#111827">AgentCode 运行时总览</text>
+  <text x="560" y="68" text-anchor="middle" font-size="13" fill="#6b7280">CLI、TUI、Web 共用同一套 Java 循环、工具、权限和会话</text>
+  <rect x="40" y="96" width="1040" height="120" rx="12" fill="#f8fafc" stroke="#e5e7eb"/>
+  <text x="60" y="122" font-size="13" font-weight="600" fill="#334155">交互入口</text>
+  <rect x="80" y="140" width="280" height="56" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5"/>
+  <text x="220" y="164" text-anchor="middle" font-size="16" font-weight="700" fill="#111827">CLI</text>
+  <text x="220" y="184" text-anchor="middle" font-size="12" fill="#6b7280">行式对话 / 无头 -p</text>
+  <rect x="400" y="140" width="280" height="56" rx="10" fill="#f0fdf4" stroke="#bbf7d0" stroke-width="1.5"/>
+  <text x="540" y="164" text-anchor="middle" font-size="16" font-weight="700" fill="#111827">TUI</text>
+  <text x="540" y="184" text-anchor="middle" font-size="12" fill="#6b7280">全屏终端界面</text>
+  <rect x="720" y="140" width="280" height="56" rx="10" fill="#faf5ff" stroke="#e9d5ff" stroke-width="1.5"/>
+  <text x="860" y="164" text-anchor="middle" font-size="16" font-weight="700" fill="#111827">Web 工作台</text>
+  <text x="860" y="184" text-anchor="middle" font-size="12" fill="#6b7280">本机页面，无需 Node</text>
+  <rect x="40" y="248" width="1040" height="168" rx="12" fill="#f8fafc" stroke="#e5e7eb"/>
+  <text x="60" y="274" font-size="13" font-weight="600" fill="#334155">共用运行时</text>
+  <rect x="70" y="294" width="200" height="92" rx="10" fill="#ffffff" stroke="#d1d5db" stroke-width="1.5"/>
+  <text x="170" y="332" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">Agent Loop</text>
+  <text x="170" y="356" text-anchor="middle" font-size="12" fill="#6b7280">流式回复、工具调用、取消</text>
+  <rect x="330" y="294" width="200" height="92" rx="10" fill="#ffffff" stroke="#d1d5db" stroke-width="1.5"/>
+  <text x="430" y="332" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">权限与 Diff</text>
+  <text x="430" y="356" text-anchor="middle" font-size="12" fill="#6b7280">审批、审查、模式切换</text>
+  <rect x="590" y="294" width="200" height="92" rx="10" fill="#ffffff" stroke="#d1d5db" stroke-width="1.5"/>
+  <text x="690" y="332" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">上下文</text>
+  <text x="690" y="356" text-anchor="middle" font-size="12" fill="#6b7280">指令、压缩、仓库摘要</text>
+  <rect x="850" y="294" width="200" height="92" rx="10" fill="#ffffff" stroke="#d1d5db" stroke-width="1.5"/>
+  <text x="950" y="332" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">会话</text>
+  <text x="950" y="356" text-anchor="middle" font-size="12" fill="#6b7280">保存、恢复、分支</text>
+  <rect x="40" y="448" width="1040" height="148" rx="12" fill="#f8fafc" stroke="#e5e7eb"/>
+  <text x="60" y="474" font-size="13" font-weight="600" fill="#334155">外部能力</text>
+  <rect x="70" y="494" width="200" height="76" rx="10" fill="#fff7ed" stroke="#fed7aa" stroke-width="1.5"/>
+  <text x="170" y="526" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">模型服务</text>
+  <text x="170" y="548" text-anchor="middle" font-size="12" fill="#6b7280">Anthropic / OpenAI / Mock</text>
+  <rect x="330" y="494" width="200" height="76" rx="10" fill="#eff6ff" stroke="#bfdbfe" stroke-width="1.5"/>
+  <text x="430" y="526" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">工作区工具</text>
+  <text x="430" y="548" text-anchor="middle" font-size="12" fill="#6b7280">文件、命令、Git、网络</text>
+  <rect x="590" y="494" width="200" height="76" rx="10" fill="#f0fdf4" stroke="#bbf7d0" stroke-width="1.5"/>
+  <text x="690" y="526" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">扩展</text>
+  <text x="690" y="548" text-anchor="middle" font-size="12" fill="#6b7280">Skills、MCP、Hooks</text>
+  <rect x="850" y="494" width="200" height="76" rx="10" fill="#faf5ff" stroke="#e9d5ff" stroke-width="1.5"/>
+  <text x="950" y="526" text-anchor="middle" font-size="15" font-weight="700" fill="#111827">本地数据</text>
+  <text x="950" y="548" text-anchor="middle" font-size="12" fill="#6b7280">会话、记忆、评估、经验</text>
+  <line x1="220" y1="216" x2="220" y2="248" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+  <line x1="220" y1="416" x2="220" y2="448" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+  <line x1="540" y1="216" x2="540" y2="248" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+  <line x1="540" y1="416" x2="540" y2="448" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+  <line x1="860" y1="216" x2="860" y2="248" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+  <line x1="860" y1="416" x2="860" y2="448" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+  <g transform="translate(40, 620)">
+    <line x1="0" y1="8" x2="28" y2="8" stroke="#2563eb" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+    <text x="36" y="12" font-size="12" fill="#6b7280">用户请求进入共用运行时</text>
+    <line x1="250" y1="8" x2="278" y2="8" stroke="#059669" stroke-width="1.8" marker-end="url(#arrow-green)"/>
+    <text x="286" y="12" font-size="12" fill="#6b7280">运行时调用模型、工具和本地数据</text>
+  </g>
+</svg>
