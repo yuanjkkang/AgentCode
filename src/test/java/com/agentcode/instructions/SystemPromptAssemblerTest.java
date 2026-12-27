@@ -14,11 +14,11 @@ class SystemPromptAssemblerTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     Path userHome = Files.createTempDirectory("agentcode-asm-map-user");
-    Path codeautoHome = Files.createTempDirectory("agentcode-asm-map-home");
+    Path agentcodeHome = Files.createTempDirectory("agentcode-asm-map-home");
     Path project = Files.createTempDirectory("agentcode-asm-map-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       Path source = project.resolve("Greeter.java");
       Files.writeString(source, """
           package com.demo;
@@ -45,11 +45,11 @@ class SystemPromptAssemblerTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     Path userHome = Files.createTempDirectory("agentcode-asm-fail-user");
-    Path codeautoHome = Files.createTempDirectory("agentcode-asm-fail-home");
+    Path agentcodeHome = Files.createTempDirectory("agentcode-asm-fail-home");
     Path project = Files.createTempDirectory("agentcode-asm-fail-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       Files.writeString(project.resolve(".agentcodeignore"), "[\n");
       Files.writeString(project.resolve("CLAUDE.md"), "should stay hidden");
 
@@ -67,11 +67,11 @@ class SystemPromptAssemblerTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     Path userHome = Files.createTempDirectory("agentcode-asm-strategy-user");
-    Path codeautoHome = Files.createTempDirectory("agentcode-asm-strategy-home");
+    Path agentcodeHome = Files.createTempDirectory("agentcode-asm-strategy-home");
     Path project = Files.createTempDirectory("agentcode-asm-strategy-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       var assembler = new SystemPromptAssembler(new RepoMapService());
 
       String plain = assembler.assemble(project, "ok");
@@ -93,12 +93,12 @@ class SystemPromptAssemblerTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     Path userHome = Files.createTempDirectory("agentcode-asm-user");
-    Path codeautoHome = Files.createTempDirectory("agentcode-asm-home");
+    Path agentcodeHome = Files.createTempDirectory("agentcode-asm-home");
     Path project = Files.createTempDirectory("agentcode-asm-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
-      Files.writeString(codeautoHome.resolve("CLAUDE.md"), "assembler user instruction");
+      System.setProperty("agentcode.home", agentcodeHome.toString());
+      Files.writeString(agentcodeHome.resolve("CLAUDE.md"), "assembler user instruction");
       Files.writeString(project.resolve("AGENTS.md"), "assembler project agents");
       Files.writeString(project.resolve("CLAUDE.md"), "assembler project claude");
       Files.writeString(project.resolve(".agentcodeignore"), "[\n");

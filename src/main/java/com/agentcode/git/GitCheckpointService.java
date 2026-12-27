@@ -13,14 +13,12 @@ import java.util.Optional;
 
 /**
  * 回合前 Git 检查点服务。通过 Git 命令行执行，不引入 JGit。
- * 新检查点保存在 {@code refs/agentcode/checkpoints}。列出时合并旧引用
- * {@code refs/codeauto/checkpoints}，避免更名前的检查点消失。
+ * 检查点只保存在 {@code refs/agentcode/checkpoints}。
  * 使用 write-tree 和 commit-tree，不改工作区和用户真实暂存区。
  */
 public class GitCheckpointService {
 
   private static final String CHECKPOINT_REF = "refs/agentcode/checkpoints";
-  private static final String LEGACY_CHECKPOINT_REF = "refs/codeauto/checkpoints";
   private static final Duration GIT_TIMEOUT = Duration.ofSeconds(15);
 
   public boolean isGitRepo(Path cwd) {
@@ -38,7 +36,7 @@ public class GitCheckpointService {
    *   1. 把当前 git index 复制到临时 index 文件。
    *   2. 针对临时 index 执行 git add -A。
    *   3. 针对临时 index 执行 git write-tree。
-   *   4. 先取新引用尖端；新引用不存在时再取旧引用尖端。
+   *   4. 取新引用尖端作为父节点；新引用不存在时不接父节点。
    *   5. git commit-tree <tree> [-p <parent>] -m "..."。
    *   6. git update-ref refs/agentcode/checkpoints <commit>。
    */
@@ -62,7 +60,6 @@ public class GitCheckpointService {
       String treeHash = writeTree.stdout().trim();
 
       String parentHash = revParseRef(cwd, CHECKPOINT_REF);
-      if (parentHash == null) parentHash = revParseRef(cwd, LEGACY_CHECKPOINT_REF);
 
       List<String> commitArgs = new ArrayList<>();
       commitArgs.add("git");
@@ -103,7 +100,6 @@ public class GitCheckpointService {
       List<CheckpointEntry> entries = new ArrayList<>();
       java.util.LinkedHashSet<String> seen = new java.util.LinkedHashSet<>();
       appendRefLog(cwd, CHECKPOINT_REF, entries, seen);
-      appendRefLog(cwd, LEGACY_CHECKPOINT_REF, entries, seen);
       entries.sort((left, right) -> right.timestamp().compareTo(left.timestamp()));
       return entries;
     } catch (Exception e) {

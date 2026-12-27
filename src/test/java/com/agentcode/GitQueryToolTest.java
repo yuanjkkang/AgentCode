@@ -111,7 +111,7 @@ class GitQueryToolTest {
 
   private static void initRepo(Path cwd) throws Exception {
     git(cwd, "init");
-    git(cwd, "config", "user.email", "test@codeauto.local");
+    git(cwd, "config", "user.email", "test@agentcode.local");
     git(cwd, "config", "user.name", "AgentCode Test");
     Files.writeString(cwd.resolve("README.md"), "root\n");
     git(cwd, "add", "README.md");

@@ -227,12 +227,12 @@ class SessionStoreTest {
 
     store.createFork("child01", "parent01", 2, "isolated branch",
         List.of(new ChatMessage.SystemMessage("system"), new ChatMessage.UserMessage("hello")),
-        1, "D:\\worktrees\\child01", "codeauto/session-child01", "abc123");
+        1, "D:\\worktrees\\child01", "agentcode/session-child01", "abc123");
 
     SessionStore.SessionSummary summary = store.list().getFirst();
     assertEquals("parent01", summary.parentSessionId());
     assertEquals("D:\\worktrees\\child01", summary.worktreePath());
-    assertEquals("codeauto/session-child01", summary.gitBranch());
+    assertEquals("agentcode/session-child01", summary.gitBranch());
     assertEquals("abc123", summary.baseCommit());
   }
 

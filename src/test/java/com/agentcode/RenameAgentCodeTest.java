@@ -1,9 +1,7 @@
 package com.agentcode;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.agentcode.config.LegacyNameNotice;
 import com.agentcode.config.RuntimeConfig;
-import com.agentcode.fs.LegacyProjectPath;
 import com.agentcode.fs.PathRuleService;
 import com.agentcode.git.GitCheckpointService;
 import com.agentcode.git.GitWorktreeService;
@@ -22,6 +20,7 @@ import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class RenameAgentCodeTest {
@@ -81,7 +80,7 @@ class RenameAgentCodeTest {
   }
 
   @Test
-  void searchDoesNotReturnSettingsFromLegacyOrCurrentProjectDirs() throws Exception {
+  void searchReturnsLegacySettingsButNotCurrentProjectSettings() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-exclude-settings");
     Files.createDirectories(cwd.resolve(".codeauto"));
     Files.createDirectories(cwd.resolve(".agentcode"));
@@ -99,13 +98,22 @@ class RenameAgentCodeTest {
         MAPPER.createObjectNode().put("pattern", "current-settings-token"), context);
     var glob = tools.execute("glob_files",
         MAPPER.createObjectNode().put("pattern", "**"), context);
+    var listRoot = tools.execute("list_files", MAPPER.createObjectNode(), context);
+    var listLegacy = tools.execute("list_files",
+        MAPPER.createObjectNode().put("path", ".codeauto"), context);
 
     assertTrue(visible.ok(), visible.output());
     assertTrue(visible.output().contains("visible.txt"), visible.output());
-    assertFalse(legacy.output().contains("legacy-settings-token"), legacy.output());
+    assertTrue(legacy.ok(), legacy.output());
+    assertTrue(legacy.output().contains("legacy-settings-token"), legacy.output());
     assertFalse(current.output().contains("current-settings-token"), current.output());
-    assertFalse(glob.output().contains(".codeauto/settings.json"), glob.output());
+    assertTrue(glob.output().contains(".codeauto/settings.json"), glob.output());
     assertFalse(glob.output().contains(".agentcode/settings.json"), glob.output());
+    assertTrue(listRoot.ok(), listRoot.output());
+    assertTrue(listRoot.output().contains(".codeauto/"), listRoot.output());
+    assertFalse(listRoot.output().contains(".agentcode/"), listRoot.output());
+    assertTrue(listLegacy.ok(), listLegacy.output());
+    assertTrue(listLegacy.output().contains("settings.json"), listLegacy.output());
   }
 
   @Test
@@ -136,21 +144,37 @@ class RenameAgentCodeTest {
   }
 
   @Test
-  void legacyNameNoticeListsOldNamesWithoutSecrets() throws Exception {
-    Path cwd = Files.createTempDirectory("agentcode-legacy-notice");
+  void residualLegacySettingsCanBeRead() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-legacy-settings-read");
     Files.createDirectories(cwd.resolve(".codeauto"));
-    Files.writeString(cwd.resolve(".codeauto/settings.json"), "{\"authToken\":\"notice-secret-token\"}\n");
-    Files.writeString(cwd.resolve(".codeautoignore"), "secret\n");
+    Files.writeString(cwd.resolve(".codeauto/settings.json"), "{\"authToken\":\"legacy-settings-token\"}\n");
 
-    String notice = LegacyNameNotice.detect(cwd);
+    var read = DefaultTools.create().execute("read_file",
+        MAPPER.createObjectNode().put("path", ".codeauto/settings.json"),
+        new ToolContext(cwd, new PermissionManager(cwd)));
 
-    assertTrue(notice.contains(".codeauto"), notice);
-    assertTrue(notice.contains(".codeautoignore"), notice);
-    assertFalse(notice.contains("notice-secret-token"), notice);
+    assertTrue(read.ok(), read.output());
+    assertTrue(read.output().contains("legacy-settings-token"), read.output());
+    assertFalse(read.output().contains("该路径受保护"), read.output());
   }
 
   @Test
-  void renamedProjectDirMapsLegacyRelativeAndAbsolutePaths() throws Exception {
+  void currentProjectSettingsStayProtected() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-current-settings-read");
+    Files.createDirectories(cwd.resolve(".agentcode"));
+    Files.writeString(cwd.resolve(".agentcode/settings.json"), "{\"authToken\":\"current-settings-token\"}\n");
+
+    var read = DefaultTools.create().execute("read_file",
+        MAPPER.createObjectNode().put("path", ".agentcode/settings.json"),
+        new ToolContext(cwd, new PermissionManager(cwd)));
+
+    assertFalse(read.ok(), read.output());
+    assertTrue(read.output().contains("该路径受保护"), read.output());
+    assertFalse(read.output().contains("current-settings-token"), read.output());
+  }
+
+  @Test
+  void renamedProjectDirDoesNotOpenLegacyRelativeOrAbsolutePaths() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-legacy-path-map");
     Path compacted = cwd.resolve(".agentcode/compacted");
     Files.createDirectories(compacted);
@@ -163,22 +187,64 @@ class RenameAgentCodeTest {
     var absolute = tools.execute("read_file",
         MAPPER.createObjectNode().put("path", cwd.resolve(".codeauto/compacted/x.md").toString()), context);
 
-    assertTrue(relative.ok(), relative.output());
-    assertTrue(relative.output().contains("mapped-compact-summary"), relative.output());
-    assertTrue(absolute.ok(), absolute.output());
-    assertTrue(absolute.output().contains("mapped-compact-summary"), absolute.output());
+    assertFalse(relative.ok(), relative.output());
+    assertTrue(relative.output().contains("File not found"), relative.output());
+    assertFalse(relative.output().contains("mapped-compact-summary"), relative.output());
+    assertFalse(absolute.ok(), absolute.output());
+    assertTrue(absolute.output().contains("File not found"), absolute.output());
+    assertFalse(absolute.output().contains("mapped-compact-summary"), absolute.output());
   }
 
   @Test
-  void existingLegacyProjectDirIsNotMapped() throws Exception {
+  void existingLegacyCompactedFileCanBeReadWithoutMapping() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-legacy-path-keep");
+    Files.createDirectories(cwd.resolve(".codeauto/compacted"));
+    Files.createDirectories(cwd.resolve(".agentcode/compacted"));
+    Files.writeString(cwd.resolve(".codeauto/compacted/x.md"), "legacy-compact-summary\n");
+    Files.writeString(cwd.resolve(".agentcode/compacted/x.md"), "mapped-compact-summary\n");
+
+    var read = DefaultTools.create().execute("read_file",
+        MAPPER.createObjectNode().put("path", ".codeauto/compacted/x.md"),
+        new ToolContext(cwd, new PermissionManager(cwd)));
+
+    assertTrue(read.ok(), read.output());
+    assertTrue(read.output().contains("legacy-compact-summary"), read.output());
+    assertFalse(read.output().contains("mapped-compact-summary"), read.output());
+    assertFalse(read.output().contains("该路径受保护"), read.output());
+  }
+
+  @Test
+  void leftoverLegacySettingsStayOutOfGitStatus() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-legacy-git-status");
+    git(cwd, "init");
+    git(cwd, "config", "user.email", "test@agentcode.local");
+    git(cwd, "config", "user.name", "AgentCode Test");
+    Files.writeString(cwd.resolve("README.md"), "root\n");
+    Files.writeString(cwd.resolve(".gitignore"), """
+        .codeauto/settings.json
+        .agentcode/settings.json
+        """);
+    git(cwd, "add", "README.md", ".gitignore");
+    git(cwd, "commit", "-m", "initial");
     Files.createDirectories(cwd.resolve(".codeauto"));
     Files.createDirectories(cwd.resolve(".agentcode"));
-    assertEquals(".codeauto/compacted/x.md", LegacyProjectPath.rewrite(cwd, ".codeauto/compacted/x.md"));
+    Files.writeString(cwd.resolve(".codeauto/settings.json"), "{\"authToken\":\"legacy-settings-token\"}\n");
+    Files.writeString(cwd.resolve(".agentcode/settings.json"), "{\"authToken\":\"current-settings-token\"}\n");
+    Files.writeString(cwd.resolve("visible.txt"), "visible\n");
+
+    var status = DefaultTools.create().execute("git_status", MAPPER.createObjectNode(),
+        new ToolContext(cwd, new PermissionManager(cwd)));
+
+    assertTrue(status.ok(), status.output());
+    assertTrue(status.output().contains("visible.txt"), status.output());
+    assertFalse(status.output().contains(".codeauto/settings.json"), status.output());
+    assertFalse(status.output().contains(".agentcode/settings.json"), status.output());
+    assertFalse(status.output().contains("legacy-settings-token"), status.output());
+    assertFalse(status.output().contains("current-settings-token"), status.output());
   }
 
   @Test
-  void checkpointsMergeLegacyRefAndKeepItAfterNewWrite() throws Exception {
+  void checkpointsIgnoreLegacyRefAndDoNotParentOntoIt() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-legacy-checkpoint");
     git(cwd, "init");
     git(cwd, "config", "user.email", "test@agentcode.local");
@@ -192,18 +258,22 @@ class RenameAgentCodeTest {
 
     GitCheckpointService service = new GitCheckpointService();
     List<GitCheckpointService.CheckpointEntry> before = service.listCheckpoints(cwd);
-    assertTrue(before.stream().anyMatch(entry -> entry.hash().equals(legacy)), before.toString());
+    assertTrue(before.isEmpty(), before.toString());
 
     Files.writeString(cwd.resolve("next.txt"), "next\n");
     String created = service.createCheckpoint(cwd, 2).orElseThrow();
     List<GitCheckpointService.CheckpointEntry> after = service.listCheckpoints(cwd);
-    assertTrue(after.stream().anyMatch(entry -> entry.hash().equals(legacy)), after.toString());
+    assertFalse(after.stream().anyMatch(entry -> entry.hash().equals(legacy)), after.toString());
     assertTrue(after.stream().anyMatch(entry -> entry.hash().equals(created)), after.toString());
     assertEquals(created, gitOutput(cwd, "rev-parse", "refs/agentcode/checkpoints"));
+    assertEquals(created, gitOutput(cwd, "rev-list", "--parents", "-n", "1", created));
+    Files.writeString(cwd.resolve("README.md"), "changed\n");
+    assertTrue(service.restoreCheckpoint(cwd, legacy).ok());
+    assertEquals("root\n", Files.readString(cwd.resolve("README.md")));
   }
 
   @Test
-  void newWorktreeUsesAgentCodePrefixAndLegacyBranchCanBeDeleted() throws Exception {
+  void newWorktreeUsesAgentCodePrefixAndLegacyBranchCannotBeDeleted() throws Exception {
     Path repo = Files.createTempDirectory("agentcode-legacy-worktree-repo");
     Path home = Files.createTempDirectory("agentcode-legacy-worktree-home");
     String previous = System.getProperty("agentcode.home");
@@ -224,8 +294,12 @@ class RenameAgentCodeTest {
       Path legacyPath = home.resolve("worktrees").resolve("legacy01");
       Files.createDirectories(legacyPath.getParent());
       git(repo, "worktree", "add", "-b", "codeauto/legacy-branch", legacyPath.toString(), "HEAD");
-      service.deleteManaged(legacyPath, true);
-      assertFalse(Files.exists(legacyPath));
+      assertTrue(service.isRegistered(legacyPath));
+      IllegalArgumentException error = assertThrows(IllegalArgumentException.class,
+          () -> service.deleteManaged(legacyPath, true));
+      assertTrue(error.getMessage().contains("agentcode/"), error.getMessage());
+      assertFalse(error.getMessage().contains("codeauto/"), error.getMessage());
+      assertTrue(Files.exists(legacyPath));
     } finally {
       restore("agentcode.home", previous);
     }

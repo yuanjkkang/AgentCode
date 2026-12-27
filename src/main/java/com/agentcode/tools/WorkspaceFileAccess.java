@@ -26,7 +26,7 @@ public final class WorkspaceFileAccess {
   static final int MAX_FILE_BYTES = 10_485_760;
   static final int MAX_WALK_DEPTH = 20;
   static final Set<String> EXCLUDED_DIRS = Set.of(
-      ".git", ".agentcode", ".codeauto", "node_modules", "target", "build", "__pycache__",
+      ".git", ".agentcode", "node_modules", "target", "build", "__pycache__",
       ".svn", ".hg", "dist", ".next", ".nuxt", "out", "coverage", ".nyc_output");
 
   private WorkspaceFileAccess() {
@@ -45,7 +45,6 @@ public final class WorkspaceFileAccess {
    */
   public static ResolvedPath resolveReadable(ToolContext context, String rawPath) {
     String requested = rawPath == null || rawPath.isBlank() ? "." : rawPath;
-    requested = com.agentcode.fs.LegacyProjectPath.rewrite(context.cwd(), requested);
     Path root = CanonicalPath.resolve(context.cwd());
     Path resolved = CanonicalPath.resolve(context.cwd().resolve(requested));
     if (!resolved.startsWith(root)) {
@@ -95,7 +94,6 @@ public final class WorkspaceFileAccess {
     if (rawPath == null || rawPath.isBlank()) {
       return new ResolvedPath(null, "path is required");
     }
-    rawPath = com.agentcode.fs.LegacyProjectPath.rewrite(context.cwd(), rawPath);
     Path root = CanonicalPath.resolve(context.cwd());
     Path resolved = CanonicalPath.resolve(context.cwd().resolve(rawPath));
     if (!resolved.startsWith(root)) {

@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WorkspaceFileServiceTest {
   private static final ObjectMapper MAPPER = new ObjectMapper();
@@ -43,5 +44,16 @@ class WorkspaceFileServiceTest {
         () -> WorkspaceFileService.readText(root, ".env"));
     assertFalse(error.getMessage().contains("fake-not-a-real-secret"));
     assertFalse(error.getMessage().contains("SECRET_TOKEN"));
+  }
+
+  @Test
+  void previewCanOpenLeftoverLegacySettings() throws Exception {
+    var root = Files.createTempDirectory("agentcode-web-files-legacy");
+    Files.createDirectories(root.resolve(".codeauto"));
+    Files.writeString(root.resolve(".codeauto/settings.json"),
+        "{\"authToken\":\"legacy-settings-token\"}\n");
+
+    String preview = WorkspaceFileService.readText(root, ".codeauto/settings.json");
+    assertTrue(preview.contains("legacy-settings-token"), preview);
   }
 }

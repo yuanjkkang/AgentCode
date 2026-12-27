@@ -135,7 +135,7 @@ public final class GitWorktreeService {
       throw new IllegalArgumentException("只能删除由 AgentCode 创建的隔离 Worktree");
     }
     if (worktree.branch() == null || !managedBranch(worktree.branch())) {
-      throw new IllegalArgumentException("只能删除 agentcode/ 或 codeauto/ 命名空间中的分支");
+      throw new IllegalArgumentException("只能删除 agentcode/ 命名空间中的分支");
     }
     if (worktree.changedFiles() > 0 && !force) {
       throw new IllegalStateException("Worktree 仍有 " + worktree.changedFiles() + " 个未提交修改");
@@ -159,7 +159,7 @@ public final class GitWorktreeService {
 
   public void deleteManagedBranch(String branch, boolean force) {
     if (branch == null || !managedBranch(branch)) {
-      throw new IllegalArgumentException("只能删除 agentcode/ 或 codeauto/ 命名空间中的分支");
+      throw new IllegalArgumentException("只能删除 agentcode/ 命名空间中的分支");
     }
     if (!force && !run(repositoryRoot, "git", "merge-base", "--is-ancestor", branch, "HEAD").ok()) {
       throw new IllegalStateException("分支尚未合并到当前分支");
@@ -172,8 +172,7 @@ public final class GitWorktreeService {
   public void rollbackCreated(WorktreeInfo worktree) {
     if (worktree == null || !worktree.managed() || !worktree.path().startsWith(managedRoot)) return;
     run(repositoryRoot, "git", "worktree", "remove", "--force", worktree.path().toString());
-    if (worktree.branch() != null && (worktree.branch().startsWith("agentcode/session-")
-        || worktree.branch().startsWith("codeauto/session-"))) {
+    if (worktree.branch() != null && worktree.branch().startsWith("agentcode/session-")) {
       run(repositoryRoot, "git", "branch", "-D", worktree.branch());
     }
   }
@@ -419,9 +418,9 @@ public final class GitWorktreeService {
     return id;
   }
 
-  /** 新建分支用 agentcode/，旧会话里的 codeauto/ 分支仍视为本产品管理。 */
+  /** 产品只管理 agentcode/ 命名空间中的分支。 */
   private static boolean managedBranch(String branch) {
-    return branch.startsWith("agentcode/") || branch.startsWith("codeauto/");
+    return branch != null && branch.startsWith("agentcode/");
   }
 
   private static ProcessResult run(Path cwd, String... command) {

@@ -70,8 +70,6 @@ final class HeadlessRunner {
   ) throws Exception {
     ByteArrayOutputStream errBuffer = new ByteArrayOutputStream();
     PrintStream err = new PrintStream(errBuffer, true, StandardCharsets.UTF_8);
-    String legacyNotice = com.agentcode.config.LegacyNameNotice.detect(runtime.cwd());
-    if (!legacyNotice.isBlank()) err.println(legacyNotice);
     TurnReport report = new TurnReport();
     TestRunStore tests = new TestRunStore();
     CliSession session = new CliSession(runtime.cwd(), runtime.permissions(), null, runtime.promptAssembler());

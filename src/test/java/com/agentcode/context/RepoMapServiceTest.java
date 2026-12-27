@@ -58,5 +58,25 @@ class RepoMapServiceTest {
     assertTrue(rewritten.contains("hello"), rewritten);
     assertFalse(rewritten.contains("greet"), rewritten);
   }
+
+  @Test
+  void leftoverLegacySourceFileEntersRepoMap() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-repomap-legacy");
+    Path source = cwd.resolve(".codeauto/LegacyGreeter.java");
+    Files.createDirectories(source.getParent());
+    Files.writeString(source, """
+        package com.legacy;
+        public class LegacyGreeter {
+          public String greet(String name) { return name; }
+        }
+        """);
+
+    RepoMapSnapshot snapshot = new RepoMapService().snapshot(cwd);
+
+    assertFalse(snapshot.failed(), snapshot.text());
+    assertTrue(snapshot.text().contains("LegacyGreeter"), snapshot.text());
+    assertTrue(snapshot.text().contains(".codeauto/LegacyGreeter.java")
+        || snapshot.text().contains("com.legacy"), snapshot.text());
+  }
 }
 

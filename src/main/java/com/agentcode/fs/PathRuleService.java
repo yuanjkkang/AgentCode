@@ -19,7 +19,7 @@ import java.util.regex.PatternSyntaxException;
  */
 public final class PathRuleService {
   static final Set<String> EXCLUDED_DIRS = Set.of(
-      ".git", ".agentcode", ".codeauto", "node_modules", "target", "build", "__pycache__",
+      ".git", ".agentcode", "node_modules", "target", "build", "__pycache__",
       ".svn", ".hg", "dist", ".next", ".nuxt", "out", "coverage", ".nyc_output");
   private static final Map<Path, PathRuleService> DEFAULTS = new ConcurrentHashMap<>();
   private static final Set<String> SENSITIVE_NAMES = Set.of(

@@ -1,7 +1,6 @@
 package com.agentcode.cli;
 
 import com.agentcode.config.ConfigLoader;
-import com.agentcode.config.LegacyNameNotice;
 import com.agentcode.core.ChatMessage;
 import com.agentcode.tui.TuiApp;
 import com.agentcode.fs.CanonicalPath;
@@ -101,7 +100,6 @@ public class AgentCodeCli implements Callable<Integer> {
     }
 
     Path cwd = WorkspacePaths.resolveWorkingDirectory(cwdOverride, chooseFolder);
-    String legacyNotice = LegacyNameNotice.detect(cwd);
     ConfigLoader.CliOverrides overrides = new ConfigLoader.CliOverrides(modelOverride,
         maxTokensOverride == null ? 0 : maxTokensOverride,
         contextWindowOverride == null ? 0 : contextWindowOverride,
@@ -113,7 +111,6 @@ public class AgentCodeCli implements Callable<Integer> {
       if (tui) {
         throw new CommandLine.ParameterException(new CommandLine(this), "--web and --tui cannot be used together");
       }
-      if (!legacyNotice.isBlank()) System.err.println(legacyNotice);
       WebLauncher.start(cwd, overrides, mock, webPort, clientExit, new CommandLine(this), launch.mode());
       return HeadlessExit.OK.code();
     }
@@ -125,11 +122,9 @@ public class AgentCodeCli implements Callable<Integer> {
           runtime.mcpCatalog());
       app.applyMockFlag(mock);
       app.applyStartupMode(launch.mode());
-      app.showLegacyNameNotice(legacyNotice);
       app.run();
       return HeadlessExit.OK.code();
     }
-    if (!legacyNotice.isBlank()) System.err.println(legacyNotice);
     runCli(runtime, launch.mode());
     return HeadlessExit.OK.code();
   }

@@ -100,8 +100,6 @@ public final class AgentCodeWebServer implements AutoCloseable {
   public interface WorkspaceFactory { Workspace create(java.nio.file.Path cwd); }
 
   private volatile java.nio.file.Path cwd;
-  /** 进程启动时的工作区。旧名字检测要同时看启动目录和当前执行目录。 */
-  private java.nio.file.Path startupCwd;
   private volatile RuntimeConfig runtime;
   /** 启动参数 {@code --mock}。显示名和保存设置后的适配器都要尊重它。 */
   private volatile boolean mockFlag;
@@ -181,7 +179,6 @@ public final class AgentCodeWebServer implements AutoCloseable {
 
   private void bind(Workspace workspace) {
     this.cwd = CanonicalPath.resolve(workspace.cwd());
-    if (this.startupCwd == null) this.startupCwd = this.cwd;
     this.runtime = workspace.runtime();
     this.tools = workspace.tools();
     this.model = workspace.model();
@@ -600,10 +597,13 @@ public final class AgentCodeWebServer implements AutoCloseable {
       throw new IllegalStateException("该会话仍有子分支，请先删除最末端的子会话");
     }
     String parentId = target.parentSessionId;
-    if (target.worktreePath != null && java.nio.file.Files.exists(target.worktreePath)) {
-      worktrees.deleteManaged(target.worktreePath, force);
-    } else if (target.worktreePath != null && target.gitBranch != null) {
-      worktrees.deleteManagedBranch(target.gitBranch, force);
+    boolean skippedLegacyWorktree = skipUnmanagedWorktree(target);
+    if (!skippedLegacyWorktree) {
+      if (target.worktreePath != null && java.nio.file.Files.exists(target.worktreePath)) {
+        worktrees.deleteManaged(target.worktreePath, force);
+      } else if (target.worktreePath != null && target.gitBranch != null) {
+        worktrees.deleteManagedBranch(target.gitBranch, force);
+      }
     }
     sessions.delete(id);
     conversations.remove(id);
@@ -611,7 +611,19 @@ public final class AgentCodeWebServer implements AutoCloseable {
     String next = parentId != null && conversations.containsKey(parentId) ? parentId
         : conversations.values().stream().max(Comparator.comparing(item -> item.updatedAt))
             .map(item -> item.id).orElse("");
-    return state().put("active", next);
+    ObjectNode response = state().put("active", next);
+    if (skippedLegacyWorktree) {
+      response.put("notice", "会话已删除。旧工作区需自行用 Git 清理。");
+    }
+    return response;
+  }
+
+  /** 旧分支不再由产品删除。跳过工作区清理，只让调用方删除会话记录。 */
+  private static boolean skipUnmanagedWorktree(Conversation target) {
+    if (target.worktreePath == null && (target.gitBranch == null || target.gitBranch.isBlank())) {
+      return false;
+    }
+    return target.gitBranch == null || !target.gitBranch.startsWith("agentcode/");
   }
 
   private synchronized boolean startTurn(String id, String content) {
@@ -724,7 +736,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
   private int persist(String id, Conversation c) { try { sessions.save(id, c.messages, c.savedCount); return c.messages.size(); } catch (Exception e) { return c.savedCount; } }
 
   private ObjectNode state() {
-    ObjectNode out=MAPPER.createObjectNode(); out.put("workspace", cwd.toString()).put("contextWindow", runtime.contextWindow()).put("gitAvailable", worktrees.available()).put("legacyNameNotice", com.agentcode.config.LegacyNameNotice.detect(startupCwd, cwd)).put("model", com.agentcode.config.ModelDisplay.modelName(runtime, mockFlag || model instanceof MockModelAdapter)).put("protocol", com.agentcode.config.ModelDisplay.protocolName(runtime, mockFlag || model instanceof MockModelAdapter)); ArrayNode list=out.putArray("sessions");
+    ObjectNode out=MAPPER.createObjectNode(); out.put("workspace", cwd.toString()).put("contextWindow", runtime.contextWindow()).put("gitAvailable", worktrees.available()).put("model", com.agentcode.config.ModelDisplay.modelName(runtime, mockFlag || model instanceof MockModelAdapter)).put("protocol", com.agentcode.config.ModelDisplay.protocolName(runtime, mockFlag || model instanceof MockModelAdapter)); ArrayNode list=out.putArray("sessions");
     Map<Path, GitWorktreeService.WorktreeInfo> currentWorktrees = new java.util.HashMap<>();
     for (var worktree : worktrees.list()) currentWorktrees.put(worktree.path(), worktree);
     ArrayNode worktreeItems = out.putArray("worktrees");

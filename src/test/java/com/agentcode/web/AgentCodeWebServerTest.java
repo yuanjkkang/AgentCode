@@ -1,8 +1,11 @@
 package com.agentcode.web;
 
 import com.agentcode.config.RuntimeConfig;
+import com.agentcode.core.ChatMessage;
+import com.agentcode.fs.CanonicalPath;
 import com.agentcode.model.MockModelAdapter;
 import com.agentcode.permissions.PermissionManager;
+import com.agentcode.session.SessionStore;
 import com.agentcode.tools.DefaultTools;
 import com.agentcode.todo.TodoStore;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -19,6 +22,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AgentCodeWebServerTest {
@@ -73,7 +77,7 @@ class AgentCodeWebServerTest {
   void isolatedForkBindsARealWorktreeAndExposesItInState() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-web-worktree");
     git(cwd, "init");
-    git(cwd, "config", "user.email", "test@codeauto.local");
+    git(cwd, "config", "user.email", "test@agentcode.local");
     git(cwd, "config", "user.name", "AgentCode Test");
     Files.writeString(cwd.resolve("README.md"), "root\n");
     git(cwd, "add", "README.md");
@@ -109,10 +113,42 @@ class AgentCodeWebServerTest {
   }
 
   @Test
+  void deletingLegacyIsolatedSessionKeepsWorktreeAndReturnsCleanupNotice() throws Exception {
+    Path cwd = CanonicalPath.resolve(Files.createTempDirectory("agentcode-web-legacy-worktree"));
+    git(cwd, "init");
+    git(cwd, "config", "user.email", "test@agentcode.local");
+    git(cwd, "config", "user.name", "AgentCode Test");
+    Files.writeString(cwd.resolve("README.md"), "root\n");
+    git(cwd, "add", "README.md");
+    git(cwd, "commit", "-m", "initial");
+    Path legacyPath = RuntimeConfig.homeDir().resolve("worktrees").resolve("legacy-web");
+    Files.createDirectories(legacyPath.getParent());
+    git(cwd, "worktree", "add", "-b", "codeauto/legacy-web", legacyPath.toString(), "HEAD");
+    SessionStore store = new SessionStore(cwd);
+    store.save("parent01", List.of(new ChatMessage.UserMessage("parent")), 0);
+    store.createFork("child01", "parent01", 1, "legacy isolated",
+        List.of(new ChatMessage.UserMessage("parent")), 0,
+        legacyPath.toString(), "codeauto/legacy-web", gitOutput(cwd, "rev-parse", "HEAD"));
+
+    try (var server = new AgentCodeWebServer(cwd, RuntimeConfig.DEFAULTS, DefaultTools.create(),
+        new MockModelAdapter(), new PermissionManager(cwd))) {
+      int port = server.start(0);
+      JsonNode state = get(port, "/api/state");
+      assertFalse(state.has("legacyNameNotice"), state.toString());
+      assertTrue(findSession(state, "child01").path("worktreeAvailable").asBoolean());
+
+      JsonNode deleted = delete(port, "/api/sessions/child01");
+      assertTrue(findSessionOrNull(deleted, "child01") == null);
+      assertTrue(deleted.path("notice").asText().contains("旧工作区需自行用 Git 清理"), deleted.toString());
+      assertTrue(Files.isDirectory(legacyPath));
+    }
+  }
+
+  @Test
   void exposesScopedGitStatusDiffStageCommitAndPushProtection() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-web-git-actions");
     git(cwd, "init");
-    git(cwd, "config", "user.email", "test@codeauto.local");
+    git(cwd, "config", "user.email", "test@agentcode.local");
     git(cwd, "config", "user.name", "AgentCode Test");
     Files.writeString(cwd.resolve("README.md"), "root\n");
     git(cwd, "add", "README.md");
@@ -379,5 +415,16 @@ class AgentCodeWebServerTest {
     System.arraycopy(args, 0, command, 1, args.length);
     Process process = new ProcessBuilder(command).directory(cwd.toFile()).inheritIO().start();
     assertEquals(0, process.waitFor());
+  }
+
+  private static String gitOutput(Path cwd, String... args) throws Exception {
+    String[] command = new String[args.length + 1];
+    command[0] = "git";
+    System.arraycopy(args, 0, command, 1, args.length);
+    Process process = new ProcessBuilder(command).directory(cwd.toFile()).start();
+    String stdout = new String(process.getInputStream().readAllBytes()).trim();
+    String stderr = new String(process.getErrorStream().readAllBytes());
+    assertEquals(0, process.waitFor(), stderr);
+    return stdout;
   }
 }

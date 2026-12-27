@@ -15,7 +15,7 @@ class GitWorktreeServiceTest {
     Path repo = Files.createTempDirectory("agentcode-worktree-repo");
     Path managed = Files.createTempDirectory("agentcode-worktrees");
     git(repo, "init");
-    git(repo, "config", "user.email", "test@codeauto.local");
+    git(repo, "config", "user.email", "test@agentcode.local");
     git(repo, "config", "user.name", "AgentCode Test");
     Files.writeString(repo.resolve("README.md"), "root\n");
     git(repo, "add", "README.md");
@@ -43,7 +43,7 @@ class GitWorktreeServiceTest {
     Path repo = Files.createTempDirectory("agentcode-worktree-delete-repo");
     Path managed = Files.createTempDirectory("agentcode-worktree-delete-root");
     git(repo, "init");
-    git(repo, "config", "user.email", "test@codeauto.local");
+    git(repo, "config", "user.email", "test@agentcode.local");
     git(repo, "config", "user.name", "AgentCode Test");
     Files.writeString(repo.resolve("README.md"), "root\n");
     git(repo, "add", "README.md");
@@ -65,7 +65,7 @@ class GitWorktreeServiceTest {
     Path repo = Files.createTempDirectory("agentcode-git-actions-repo");
     Path managed = Files.createTempDirectory("agentcode-git-actions-root");
     git(repo, "init");
-    git(repo, "config", "user.email", "test@codeauto.local");
+    git(repo, "config", "user.email", "test@agentcode.local");
     git(repo, "config", "user.name", "AgentCode Test");
     Files.writeString(repo.resolve("README.md"), "root\n");
     git(repo, "add", "README.md");

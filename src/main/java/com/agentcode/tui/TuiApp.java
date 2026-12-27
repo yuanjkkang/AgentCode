@@ -148,10 +148,6 @@ public class TuiApp {
      */
     private boolean modeHintShown;
     /**
-     * 启动时检测到的旧名字提示。只在首屏显示一次。
-     */
-    private String legacyNameNotice = "";
-    /**
      * 交给模型的完整消息列表，含系统提示。
      */
     private final List<ChatMessage> messages = new ArrayList<>();
@@ -697,11 +693,6 @@ public class TuiApp {
         this.startupMode = mode;
     }
 
-    /** 启动时若发现已停用的旧名字，首屏显示一次。 */
-    public void showLegacyNameNotice(String notice) {
-        this.legacyNameNotice = notice == null ? "" : notice;
-    }
-
     /**
      * 打开终端、进入全屏原始模式，然后进入事件循环。
      * 退出时无论成功失败都恢复终端，避免光标和鼠标模式残留。
@@ -730,11 +721,6 @@ public class TuiApp {
                 addEntry(new TranscriptEntry.Assistant(nextEntryId++, ModeCommands.firstHint(mode)));
                 modeHintShown = true;
             }
-            if (!legacyNameNotice.isBlank()) {
-                addEntry(new TranscriptEntry.Assistant(nextEntryId++, legacyNameNotice));
-                legacyNameNotice = "";
-            }
-
             historyFile = RuntimeConfig.homeDir().resolve("history.jsonl");
             try {
                 if (java.nio.file.Files.exists(historyFile)) {

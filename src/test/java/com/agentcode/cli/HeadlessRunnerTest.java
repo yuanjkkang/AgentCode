@@ -269,14 +269,15 @@ class HeadlessRunnerTest {
   }
 
   @Test
-  void legacyNameNoticeGoesToStderrOnly() throws Exception {
+  void legacyNameNoticeIsNotPrinted() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-headless-legacy-notice");
     Files.createDirectories(cwd.resolve(".codeauto"));
     HeadlessRunner.Outcome outcome = HeadlessRunner.run(cwd, true, parsed("问答", null, "text"), 8);
 
     assertEquals(0, outcome.exitCode(), outcome.stderr());
     assertFalse(outcome.stdout().contains("检测到已停用的旧名字"), outcome.stdout());
-    assertTrue(outcome.stderr().contains("检测到已停用的旧名字"), outcome.stderr());
+    assertFalse(outcome.stderr().contains("检测到已停用的旧名字"), outcome.stderr());
+    assertFalse(outcome.stderr().contains("请自行改名"), outcome.stderr());
   }
 
   @Test

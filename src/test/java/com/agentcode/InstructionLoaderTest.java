@@ -20,14 +20,14 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-agents-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-agents-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-agents-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-agents-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       Files.createDirectories(userHome.resolve(".claude"));
       Files.writeString(userHome.resolve(".claude").resolve("CLAUDE.md"), "user instruction\n");
-      Files.writeString(codeautoHome.resolve("CLAUDE.md"), "app instruction\n");
+      Files.writeString(agentcodeHome.resolve("CLAUDE.md"), "app instruction\n");
       Files.writeString(project.resolve("AGENTS.md"), "root agents instruction\n");
       Files.writeString(project.resolve("CLAUDE.md"), "project instruction\n");
       Files.writeString(project.resolve("CLAUDE.local.md"), "local instruction\n");
@@ -58,15 +58,40 @@ class InstructionLoaderTest {
   }
 
   @Test
+  void leftoverLegacyNestedAgentsMdIsLoaded() throws Exception {
+    String previousHome = System.getProperty("agentcode.home");
+    String previousUserHome = System.getProperty("user.home");
+    java.nio.file.Path userHome = Files.createTempDirectory("agentcode-legacy-agents-user");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-legacy-agents-home");
+    java.nio.file.Path project = Files.createTempDirectory("agentcode-legacy-agents-project");
+    try {
+      System.setProperty("user.home", userHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
+      Files.createDirectories(project.resolve(".codeauto"));
+      Files.writeString(project.resolve(".codeauto").resolve("AGENTS.md"),
+          "legacy nested agents instruction\n");
+
+      var files = InstructionLoader.load(project);
+      assertTrue(files.stream().anyMatch(file ->
+          file.label().equals("project-agents:.codeauto/AGENTS.md")), files.toString());
+      assertTrue(InstructionLoader.systemPrompt(project, "ok")
+          .contains("legacy nested agents instruction"));
+    } finally {
+      restoreProperty("agentcode.home", previousHome);
+      restoreProperty("user.home", previousUserHome);
+    }
+  }
+
+  @Test
   void sameDirectoryClaudeMdOverridesAgentsMd() throws Exception {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-conflict-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-conflict-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-conflict-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-conflict-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       Files.writeString(project.resolve("AGENTS.md"), "agents say use tabs\n");
       Files.writeString(project.resolve("CLAUDE.md"), "claude says use spaces\n");
 
@@ -84,11 +109,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-long-claude-user");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-long-claude-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-long-claude-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-long-claude-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       String marker = "UNIQUE_CLAUDE_TAIL_MARKER";
       Files.writeString(project.resolve("CLAUDE.md"), "x".repeat(20_000) + marker);
 
@@ -106,11 +131,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-agents-budget-user");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-agents-budget-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-agents-budget-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-agents-budget-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       Files.writeString(project.resolve("AGENTS.md"), "ROOT_AGENTS " + "a".repeat(20_000));
       Files.createDirectories(project.resolve("services"));
       Files.writeString(project.resolve("services").resolve("AGENTS.md"), "NESTED_AGENTS_KEEP");
@@ -129,12 +154,12 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-ignore-user");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-ignore-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-ignore-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-ignore-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
-      Files.writeString(codeautoHome.resolve("CLAUDE.md"), "user-level app instruction");
+      System.setProperty("agentcode.home", agentcodeHome.toString());
+      Files.writeString(agentcodeHome.resolve("CLAUDE.md"), "user-level app instruction");
       Files.writeString(project.resolve("AGENTS.md"), "project agents secret");
       Files.writeString(project.resolve("CLAUDE.md"), "project claude secret");
       Files.writeString(project.resolve(".agentcodeignore"), "[\n");
@@ -154,14 +179,14 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-instruction-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-instruction-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       Files.createDirectories(userHome.resolve(".claude"));
       Files.writeString(userHome.resolve(".claude").resolve("CLAUDE.md"), "user instruction\n");
-      Files.writeString(codeautoHome.resolve("CLAUDE.md"), "app instruction\n");
+      Files.writeString(agentcodeHome.resolve("CLAUDE.md"), "app instruction\n");
       Files.writeString(project.resolve("CLAUDE.md"), "project instruction\n");
       Files.writeString(project.resolve("CLAUDE.local.md"), "local instruction\n");
 
@@ -185,11 +210,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-empty-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-empty-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-empty-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-empty-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
 
       String prompt = InstructionLoader.systemPrompt(project, "ok");
       assertTrue(prompt.startsWith("You are AgentCode. Permissions: ok"));
@@ -208,11 +233,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-structured-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-structured-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-structured-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-structured-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
 
       String prompt = InstructionLoader.systemPrompt(project, "workspace=ok");
 
@@ -240,11 +265,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-reminder-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-reminder-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-reminder-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-reminder-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       Files.createDirectories(userHome.resolve(".claude"));
       Files.writeString(userHome.resolve(".claude").resolve("CLAUDE.md"), "user instruction\n");
       new MemoryManager().save(MemoryType.USER, "Tone", project, List.of("style"), "Keep answers crisp.");
@@ -275,11 +300,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-skill-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-skill-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-skill-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-skill-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       java.nio.file.Path skillFile = project.resolve(".agentcode/skills/review/SKILL.md");
       Files.createDirectories(skillFile.getParent());
       Files.writeString(skillFile, """
@@ -317,11 +342,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-skill-scope-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-skill-scope-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-skill-scope-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-skill-scope-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       java.nio.file.Path skillFile = project.resolve(".agentcode/skills/review/SKILL.md");
       Files.createDirectories(skillFile.getParent());
       Files.writeString(skillFile, """
@@ -354,11 +379,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-memory-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-memory-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-memory-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-memory-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       // USER type → goes to user-profile.md (profileStore=true)
       new MemoryManager().save(MemoryType.USER, "Code style", project,
           List.of("style"), "Always use tabs for indentation.");
@@ -381,11 +406,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-stale-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-stale-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-stale-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-stale-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       // No user profile saved — prompt should not contain User Profile or Relevant memories sections
 
       String prompt = InstructionLoader.systemPrompt(project, "ok");
@@ -405,11 +430,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-bullet-quota-user");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-bullet-quota-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-bullet-quota-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-bullet-quota-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       MemoryManager memoryManager = new MemoryManager();
 
       // Save a user preference to trigger the <system-reminder> block
@@ -446,11 +471,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-order-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-order-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-order-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-order-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       new com.agentcode.todo.TodoStore(project).add(
           "Fix cache behavior", "正在修复缓存行为", "cache-fix", "Cache fix", "turn-a");
 
@@ -468,11 +493,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-bullet-limit-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-bullet-limit-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-bullet-limit-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-bullet-limit-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       MemoryManager manager = new MemoryManager();
       manager.save(MemoryType.USER, "Profile", project, List.of("style"), "Keep replies concise.");
 
@@ -513,11 +538,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-bullet-mix-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-bullet-mix-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-bullet-mix-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-bullet-mix-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       new com.agentcode.todo.TodoStore(project).add("Fix cache invalidation", "正在修复缓存失效");
 
       MemoryManager bulletManager = new MemoryManager(project.resolve(".agentcode/bullets"));
@@ -638,11 +663,11 @@ class InstructionLoaderTest {
     String previousHome = System.getProperty("agentcode.home");
     String previousUserHome = System.getProperty("user.home");
     java.nio.file.Path userHome = Files.createTempDirectory("agentcode-bullet-summary-priority-user-home");
-    java.nio.file.Path codeautoHome = Files.createTempDirectory("agentcode-bullet-summary-priority-home");
+    java.nio.file.Path agentcodeHome = Files.createTempDirectory("agentcode-bullet-summary-priority-home");
     java.nio.file.Path project = Files.createTempDirectory("agentcode-bullet-summary-priority-project");
     try {
       System.setProperty("user.home", userHome.toString());
-      System.setProperty("agentcode.home", codeautoHome.toString());
+      System.setProperty("agentcode.home", agentcodeHome.toString());
       new com.agentcode.todo.TodoStore(project).add("Fix cache invalidation", "修复 cache invalidation 问题");
 
       MemoryManager bulletManager = new MemoryManager(project.resolve(".agentcode/bullets"));
