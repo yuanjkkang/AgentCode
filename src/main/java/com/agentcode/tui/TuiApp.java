@@ -199,6 +199,7 @@ public class TuiApp {
     volatile long busyStartedAtMillis;
     volatile CompletableFuture<?> agentFuture;
     String statusText;
+    int turnToolCalls;
     final Deque<ToolStatus> recentTools = new ArrayDeque<>();
     final TestRunStore testRunStore = new TestRunStore();
     String runningToolName;
@@ -637,8 +638,10 @@ public class TuiApp {
         if (!isBusy || busyStartedAtMillis <= 0) return statusText;
         long elapsed = Math.max(0, System.currentTimeMillis() - busyStartedAtMillis);
         long seconds = elapsed / 1000;
-        if (seconds < 3) return statusText;
-        return statusText + " (" + formatElapsed(seconds) + ")";
+        String action = statusText == null ? "正在等待模型" : statusText;
+        String withCount = action + " · 工具 " + turnToolCalls;
+        if (seconds < 3) return withCount;
+        return withCount + " (" + formatElapsed(seconds) + ")";
     }
 
     /**
@@ -1298,8 +1301,9 @@ public class TuiApp {
         synchronized (turnProgressTrace) {
             turnProgressTrace.clear();
         }
-        statusText = "Thinking...";
-        statusLineText = "Thinking...";
+        turnToolCalls = 0;
+        statusText = "正在等待模型";
+        statusLineText = "正在等待模型";
         updateStatusLine();
         render();
 
@@ -1504,7 +1508,24 @@ public class TuiApp {
                     true,
                     pending.request().networkHosts(),
                     pending.request().needsNetwork() && pending.request().networkHosts().isEmpty(),
-                    pending.request().outsidePaths());
+                    pending.request().outsidePaths(),
+                    com.agentcode.permissions.CommandRemember.NONE);
+            case 't', 'T' -> pending.request().canRemember()
+                    ? new CommandApprovalDecision(
+                        true,
+                        pending.request().networkHosts(),
+                        pending.request().needsNetwork() && pending.request().networkHosts().isEmpty(),
+                        pending.request().outsidePaths(),
+                        com.agentcode.permissions.CommandRemember.TURN)
+                    : null;
+            case 'a', 'A' -> pending.request().canRemember()
+                    ? new CommandApprovalDecision(
+                        true,
+                        pending.request().networkHosts(),
+                        pending.request().needsNetwork() && pending.request().networkHosts().isEmpty(),
+                        pending.request().outsidePaths(),
+                        com.agentcode.permissions.CommandRemember.ALWAYS)
+                    : null;
             case '3', '4', '5', '6', '7', '8', '9' -> selectedHostDecision(pending.request(), c - '3');
             // 0x1B = ESC，0x0D / 0x0A = 回车。审批层默认拒绝，避免误触提交。
             case '2', 'n', 'N', 0x1B, 0x0D, 0x0A -> CommandApprovalDecision.deny();
@@ -1526,7 +1547,8 @@ public class TuiApp {
             return null;
         }
         // 编号只记住对应主机，不顺带放开外部路径。
-        return new CommandApprovalDecision(true, List.of(request.networkHosts().get(index)), false, List.of());
+        return new CommandApprovalDecision(true, List.of(request.networkHosts().get(index)), false, List.of(),
+            com.agentcode.permissions.CommandRemember.NONE);
     }
 
     /**
@@ -1969,7 +1991,7 @@ public class TuiApp {
         }
         isBusy = true;
         busyStartedAtMillis = System.currentTimeMillis();
-        statusText = "Compressing...";
+        statusText = "正在压缩上下文";
         render();
 
         agentFuture = CompletableFuture.runAsync(() -> {
@@ -2017,6 +2039,16 @@ public class TuiApp {
         }
 
         @Override
+        public void onTurnActivity(String phase, String detail, int toolCalls, long elapsedMillis) {
+            turnToolCalls = toolCalls;
+            if ("running_tool".equals(phase)) statusText = "正在执行 " + (detail == null ? "" : detail);
+            else if ("compacting".equals(phase)) statusText = "正在压缩上下文";
+            else statusText = "正在等待模型";
+            statusLineText = statusText;
+            updateStatusLine();
+            render();
+        }
+
         public void onAutoCompact(CompactService.CompactResult result) {
             // 自动压缩发生在主模型步骤之前，必须先落盘，再提示用户。
             persistAutoCompact(result);
@@ -2049,7 +2081,7 @@ public class TuiApp {
             thinkingBuffer.append(delta);
             thinkingText = thinkingBuffer.toString();
             if (statusText == null) {
-                statusText = "Thinking...";
+                statusText = "正在等待模型";
                 statusLineText = statusText;
             }
             render();
@@ -2120,8 +2152,8 @@ public class TuiApp {
         public void onToolStart(String toolName, JsonNode input) {
             // 工具开始时只更新状态和进度轨迹，真正结果等 onToolResult。
             runningToolName = toolName;
-            statusText = "Running " + toolName + "...";
-            statusLineText = "Running " + toolName + "...";
+            statusText = "正在执行 " + toolName;
+            statusLineText = "正在执行 " + toolName;
             recordProgressTrace(TuiRenderer.PROGRESS_RUNNING, "Running " + toolName);
             updateStatusLine();
             render();
@@ -2133,7 +2165,7 @@ public class TuiApp {
             runningToolName = null;
             recentTools.addLast(new ToolStatus(toolName, isError));
             if (recentTools.size() > 10) recentTools.removeFirst();
-            statusText = "Thinking...";
+            statusText = "正在等待模型";
             statusLineText = "Processed " + toolName + " (" + recentTools.size() + " total)";
             completeProgressTrace(toolName, isError);
             // 失败原因写入进度轨迹，钩子拒绝时用户不用只看到 Failed。
@@ -2646,7 +2678,8 @@ public class TuiApp {
                     public PermissionResponse askDetailed(PermissionRequest req) {
                         return askPermission(req);
                     }
-                }, mode, new TuiCommandApprovalPrompt(this), networkGrants);
+                }, mode, new TuiCommandApprovalPrompt(this), networkGrants,
+                com.agentcode.sandbox.CommandSandbox.systemDefault(), true);
         mode.bindPermissions(permissions);
         loop = newAgentLoop();
     }
@@ -2715,6 +2748,10 @@ public class TuiApp {
         created.setExperienceRecorder(experience);
         created.setVerifyAfterEdit(true);
         created.setSessionEditTracker(editTracker);
+        if (checkpointService != null) {
+            created.setTurnReviewService(new com.agentcode.tools.TurnReviewService(checkpointService,
+                com.agentcode.tools.AcceptingTurnReviewPrompt.INSTANCE));
+        }
         return created;
     }
 

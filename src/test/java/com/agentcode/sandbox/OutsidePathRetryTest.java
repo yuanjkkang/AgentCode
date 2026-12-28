@@ -61,11 +61,10 @@ class OutsidePathRetryTest {
       assertTrue(result.ok(), result.output());
       assertTrue(Files.exists(outsideFile), result.output());
       assertFalse(Files.exists(siblingFile), "retry opened the parent directory");
-      assertEquals(2, approvals.size());
-      assertTrue(approvals.get(0).needsCommandApproval());
-      assertTrue(approvals.get(0).outsidePaths().isEmpty());
-      assertFalse(approvals.get(1).needsCommandApproval());
-      assertEquals(1, approvals.get(1).outsidePaths().size());
+      // python3 不再算高后果命令，第一次直接在沙箱中执行，不弹审批。工作区外路径被沙箱拒绝后才弹一次外部路径审批。
+      assertEquals(1, approvals.size());
+      assertFalse(approvals.get(0).needsCommandApproval());
+      assertEquals(1, approvals.get(0).outsidePaths().size());
     } finally {
       Files.deleteIfExists(outsideFile);
       Files.deleteIfExists(siblingFile);

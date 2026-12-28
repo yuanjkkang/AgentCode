@@ -115,6 +115,47 @@ class AgentLoopMcpModeTest {
     loop.runTurn(messages);
 
     assertTrue(visible.contains("mcp_demo_echo"), visible.toString());
+    assertTrue(visible.contains("mcp_demo_peek"), visible.toString());
     assertTrue(visible.contains("read_file"), visible.toString());
+  }
+
+  @Test
+  void answerTurnHidesMutatingMcpAndKeepsReadonlyHintTool() throws Exception {
+    Path home = Files.createTempDirectory("agentcode-mcp-answer-home");
+    Path cwd = Files.createTempDirectory("agentcode-mcp-answer-project");
+    System.setProperty("agentcode.home", home.toString());
+    Path script = FakeMcpServer.write(cwd);
+    Files.writeString(cwd.resolve(".mcp.json"), """
+        { "mcpServers": { "demo": { "command": "node", "args": ["%s"], "protocol": "content-length" } } }
+        """.formatted(script.toAbsolutePath()));
+    ModeController mode = new ModeController();
+    SessionMcpCatalog catalog = new SessionMcpCatalog(new ManagementStore());
+    List<String> visible = new ArrayList<>();
+    ModelAdapter model = new ModelAdapter() {
+      @Override
+      public AgentStep next(List<ChatMessage> messages) {
+        return new AgentStep.AssistantStep("done", AgentStep.Kind.FINAL, null);
+      }
+
+      @Override
+      public AgentStep next(List<ChatMessage> messages, AgentLoopListener listener,
+          List<ToolDefinition> visibleTools) {
+        visible.clear();
+        visible.addAll(visibleTools.stream().map(ToolDefinition::name).toList());
+        return new AgentStep.AssistantStep("done", AgentStep.Kind.FINAL, null);
+      }
+    };
+    AgentLoop loop = new AgentLoop(model, DefaultTools.create(),
+        new ToolContext(cwd, new PermissionManager(cwd)).withModeController(mode), 4);
+    loop.setSessionMcpCatalog(catalog);
+    List<ChatMessage> messages = new ArrayList<>();
+    messages.add(new ChatMessage.SystemMessage("base"));
+    messages.add(new ChatMessage.UserMessage("还有没有要优化的地方"));
+    loop.runTurn(messages);
+
+    assertTrue(visible.contains("mcp_demo_peek"), visible.toString());
+    assertFalse(visible.contains("mcp_demo_echo"), visible.toString());
+    assertTrue(visible.contains("read_mcp_resource"), visible.toString());
+    assertFalse(visible.contains("write_file"), visible.toString());
   }
 }

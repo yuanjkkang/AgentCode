@@ -37,9 +37,10 @@ class PermissionManagerTest {
         new PermissionStore(Files.createTempFile("permissions-abs-command", ".json")),
         request -> PermissionDecision.DENY_ONCE);
 
-    assertFalse(permissions.authorizeCommand("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
-        List.of("-Command", "Remove-Item test.txt")).allowed());
-    assertFalse(permissions.authorizeCommand("/usr/bin/bash", List.of("-c", "rm -rf /tmp/test")).allowed());
+    // 删除类命令仍是高后果，必须走审批。审批拒绝时不允许执行。
+    assertFalse(permissions.authorizeCommand("/usr/bin/rm", List.of("-rf", "/tmp/test")).allowed());
+    assertFalse(permissions.authorizeCommand("C:/Windows/System32/rd.exe",
+        List.of("/s", "/q", "C:\\temp")).allowed());
   }
 
   @Test

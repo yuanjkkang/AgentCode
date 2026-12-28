@@ -36,8 +36,7 @@ final class ConsolePlanConfirmPrompt implements PlanConfirmPrompt {
     try {
       print("计划全文：");
       print(request.planText() == null ? "" : request.planText());
-      print("选 1 之后改文件仍先问路径，再确认 Diff。");
-      print("选 2 之后仍确认每一次 Diff。");
+      print(com.agentcode.mode.PlanConfirmNotes.text());
       print("[1] 确认并开始执行  [2] 确认并本轮允许编辑  [3] 继续修改计划  [4] 先停在这里: ");
       String answer = readLine();
       if (cancelled) return stop();

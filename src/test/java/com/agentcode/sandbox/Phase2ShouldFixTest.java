@@ -196,9 +196,10 @@ class Phase2ShouldFixTest {
         MAPPER.createObjectNode().put("command", "python3 fetch_host.py"),
         new ToolContext(cwd, permissions));
 
-    assertTrue(approvals.size() >= 2, approvals.toString());
-    assertTrue(approvals.get(1).needsNetwork());
-    assertTrue(approvals.get(1).networkHosts().contains("example.com"), approvals.get(1).toString());
+    // python3 不再算高后果命令，第一次直接在沙箱中执行，不弹审批。网络被沙箱拒绝后才弹一次网络重试审批。
+    assertTrue(approvals.size() >= 1, approvals.toString());
+    assertTrue(approvals.get(0).needsNetwork());
+    assertTrue(approvals.get(0).networkHosts().contains("example.com"), approvals.get(0).toString());
   }
 
   @Test

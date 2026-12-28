@@ -21,6 +21,12 @@ final class HeadlessAgentListener implements AgentLoopListener {
   }
 
   @Override
+  public void onTurnActivity(String phase, String detail, int toolCalls, long elapsedMillis) {
+    err.println("[activity] " + (elapsedMillis / 1000) + "s tools=" + toolCalls
+        + " " + ConsoleAgentListener.activityLabel(phase, detail));
+  }
+
+  @Override
   public void onToolStart(String toolName, com.fasterxml.jackson.databind.JsonNode input) {
     err.println("[tool] " + toolName + " started");
   }

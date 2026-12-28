@@ -52,7 +52,11 @@ final class RuntimeAssembler {
     RepoMapService repoMapService = services.repoMapService();
     SystemPromptAssembler promptAssembler = new SystemPromptAssembler(repoMapService);
     return new AssembledRuntime(
-        cwd, config, new PermissionManager(cwd), tools, model, services.checkpointService(),
+        cwd, config,
+        new PermissionManager(cwd, new com.agentcode.permissions.PermissionStore(),
+            new com.agentcode.permissions.ConsolePermissionPrompt(), null, null, null,
+            services.commandSandbox(), true),
+        tools, model, services.checkpointService(),
         services.pathRuleService(), services.commandSandbox(), promptAssembler, repoMapService,
         mcpCatalog);
   }

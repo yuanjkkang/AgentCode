@@ -662,6 +662,10 @@ public final class AgentCodeWebServer implements AutoCloseable {
         loop.setExperienceRecorder(c.experience);
         loop.setVerifyAfterEdit(true);
         loop.setSessionEditTracker(c.editTracker);
+        if (checkpointService != null) {
+          loop.setTurnReviewService(new com.agentcode.tools.TurnReviewService(checkpointService,
+              com.agentcode.tools.AcceptingTurnReviewPrompt.INSTANCE));
+        }
         loop.resetCancellation();
         synchronized (c) {
           c.runningAgentLoop = loop;
@@ -730,6 +734,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
       public void onExploreStart(String goal) { publish("explore_start", id, MAPPER.createObjectNode().put("goal", goal == null ? "" : goal).put("content", "只读探索已开始")); }
       public void onExploreEnd(String summary) { publish("explore_end", id, MAPPER.createObjectNode().put("content", summary == null ? "" : summary)); }
       public void onAutoCompact(com.agentcode.context.CompactService.CompactResult result) { Conversation c=conversation(id);if(c!=null)c.compactions++; publish("compaction", id, MAPPER.createObjectNode().put("before", result.tokensBefore()).put("after", result.tokensAfter())); }
+      public void onTurnActivity(String phase, String detail, int toolCalls, long elapsedMillis) { publish("turn_activity", id, MAPPER.createObjectNode().put("phase", phase == null ? "" : phase).put("detail", detail == null ? "" : detail).put("toolCalls", toolCalls).put("elapsedMillis", elapsedMillis)); }
     };
   }
 
@@ -1011,7 +1016,17 @@ public final class AgentCodeWebServer implements AutoCloseable {
     if (body.path("allowedOutsidePaths").isArray()) {
       body.path("allowedOutsidePaths").forEach(item -> paths.add(Path.of(item.asText())));
     }
-    return new CommandApprovalDecision(allowed, hosts, body.path("allowUnparsedNetwork").asBoolean(false), paths);
+    return new CommandApprovalDecision(allowed, hosts, body.path("allowUnparsedNetwork").asBoolean(false), paths,
+        parseRemember(body.path("remember").asText("")));
+  }
+
+  private static com.agentcode.permissions.CommandRemember parseRemember(String text) {
+    if (text == null || text.isBlank()) return com.agentcode.permissions.CommandRemember.NONE;
+    try {
+      return com.agentcode.permissions.CommandRemember.valueOf(text);
+    } catch (IllegalArgumentException ignored) {
+      return com.agentcode.permissions.CommandRemember.NONE;
+    }
   }
 
   private static ObjectNode commandApprovalJson(WebCommandApprovalBroker.PendingApproval approval) {
@@ -1023,6 +1038,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
         .put("needsCommandApproval", request != null && request.needsCommandApproval())
         .put("commandDanger", request == null ? "" : request.commandDanger())
         .put("needsNetwork", request != null && request.needsNetwork())
+        .put("canRemember", request != null && request.canRemember())
         .put("createdAt", approval.createdAt().toString());
     var hosts = node.putArray("networkHosts");
     if (request != null) request.networkHosts().forEach(hosts::add);

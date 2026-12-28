@@ -61,6 +61,13 @@ public interface AgentLoopListener {
     if (summary != null && !summary.isBlank()) onProgressMessage(summary);
   }
 
+  /**
+   * 本轮进行中的动作。{@code phase} 只取 waiting_model、running_tool、compacting。
+   * 旧监听器可以不实现。
+   */
+  default void onTurnActivity(String phase, String detail, int toolCalls, long elapsedMillis) {
+  }
+
   default void onTurnComplete(List<ChatMessage> messages) {
   }
 

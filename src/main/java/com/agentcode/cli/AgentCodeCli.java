@@ -239,6 +239,7 @@ public class AgentCodeCli implements Callable<Integer> {
       session.planConfirmPrompt = new ConsolePlanConfirmPrompt(cliInput.terminal());
       session.secretReadPrompt = new ConsoleSecretReadPrompt(cliInput.terminal());
       session.commandApprovalPrompt = new ConsoleCommandApprovalPrompt(cliInput.terminal());
+      session.turnReviewPrompt = new ConsoleTurnReviewPrompt(cliInput.terminal());
       session.permissions = session.permissions.rebind(boundWorkspace, session.permissionPrompt, session.mode,
           session.commandApprovalPrompt, session.networkGrants);
       session.mode.bindPermissions(session.permissions);

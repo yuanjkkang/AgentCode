@@ -8,18 +8,26 @@ public record CommandApprovalDecision(
     boolean commandAllowed,
     List<String> allowedNetworkHosts,
     boolean allowUnparsedNetwork,
-    List<Path> allowedOutsidePaths
+    List<Path> allowedOutsidePaths,
+    CommandRemember remember
 ) {
   public CommandApprovalDecision {
     allowedNetworkHosts = allowedNetworkHosts == null ? List.of() : List.copyOf(allowedNetworkHosts);
     allowedOutsidePaths = allowedOutsidePaths == null ? List.of() : List.copyOf(allowedOutsidePaths);
+    remember = remember == null ? CommandRemember.NONE : remember;
+  }
+
+  /** 旧调用方兼容：不记住命令。 */
+  public CommandApprovalDecision(boolean commandAllowed, List<String> allowedNetworkHosts,
+      boolean allowUnparsedNetwork, List<Path> allowedOutsidePaths) {
+    this(commandAllowed, allowedNetworkHosts, allowUnparsedNetwork, allowedOutsidePaths, CommandRemember.NONE);
   }
 
   public static CommandApprovalDecision deny() {
-    return new CommandApprovalDecision(false, List.of(), false, List.of());
+    return new CommandApprovalDecision(false, List.of(), false, List.of(), CommandRemember.NONE);
   }
 
   public static CommandApprovalDecision allowCommand() {
-    return new CommandApprovalDecision(true, List.of(), false, List.of());
+    return new CommandApprovalDecision(true, List.of(), false, List.of(), CommandRemember.NONE);
   }
 }

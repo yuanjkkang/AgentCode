@@ -10,6 +10,7 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -46,6 +47,23 @@ class McpClientTest {
 
     assertEquals(json + "\n", output.toString(StandardCharsets.UTF_8));
     assertEquals(json, client.readFrame());
+  }
+
+  @Test
+  void listToolsReadsReadOnlyHintAndDefaultsMissingToFalse() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-mcp-readonly-hint");
+    Path script = FakeMcpServer.write(cwd);
+    McpClient client = new McpClient(
+        new McpServerConfig("demo", "node", List.of(script.toString()), "content-length"));
+    try {
+      List<McpToolSummary> tools = client.listTools();
+      McpToolSummary echo = tools.stream().filter(tool -> "echo".equals(tool.name())).findFirst().orElseThrow();
+      McpToolSummary peek = tools.stream().filter(tool -> "peek".equals(tool.name())).findFirst().orElseThrow();
+      assertFalse(echo.readOnly(), tools.toString());
+      assertTrue(peek.readOnly(), tools.toString());
+    } finally {
+      client.close();
+    }
   }
 
   @Test

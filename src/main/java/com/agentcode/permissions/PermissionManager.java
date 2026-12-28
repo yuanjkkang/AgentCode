@@ -4,6 +4,8 @@ import com.agentcode.fs.CanonicalPath;
 import com.agentcode.mode.AgentMode;
 import com.agentcode.mode.ModeController;
 import com.agentcode.mode.ToolAccessPolicy;
+import com.agentcode.sandbox.CommandSandbox;
+import com.agentcode.sandbox.SandboxStatus;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -18,6 +20,9 @@ public class PermissionManager {
   private final ModeController modeController;
   private final CommandApprovalPrompt approvalPrompt;
   private final SessionNetworkGrants networkGrants;
+  private final CommandSandbox sandbox;
+  private final boolean allowSandboxAutoApprove;
+  private final boolean headless;
   private final Set<Path> allowedPaths = new HashSet<>();
   private final Set<Path> deniedPaths = new HashSet<>();
   private final Set<String> deniedCommands = new HashSet<>();
@@ -48,6 +53,20 @@ public class PermissionManager {
 
   public PermissionManager(Path workspaceRoot, PermissionStore store, PermissionPrompt prompt,
       ModeController modeController, CommandApprovalPrompt approvalPrompt, SessionNetworkGrants networkGrants) {
+    this(workspaceRoot, store, prompt, modeController, approvalPrompt, networkGrants, null, false);
+  }
+
+  /** 注入沙箱和是否允许沙箱自动放行。交互会话传 true，无头和对外 MCP 传 false。 */
+  public PermissionManager(Path workspaceRoot, PermissionStore store, PermissionPrompt prompt,
+      ModeController modeController, CommandApprovalPrompt approvalPrompt, SessionNetworkGrants networkGrants,
+      CommandSandbox sandbox, boolean allowSandboxAutoApprove) {
+    this(workspaceRoot, store, prompt, modeController, approvalPrompt, networkGrants, sandbox, allowSandboxAutoApprove, false);
+  }
+
+  /** 完整构造，含无头标记。 */
+  public PermissionManager(Path workspaceRoot, PermissionStore store, PermissionPrompt prompt,
+      ModeController modeController, CommandApprovalPrompt approvalPrompt, SessionNetworkGrants networkGrants,
+      CommandSandbox sandbox, boolean allowSandboxAutoApprove, boolean headless) {
     this.workspaceRoot = CanonicalPath.resolve(workspaceRoot);
     this.store = store;
     this.prompt = prompt;
@@ -56,9 +75,24 @@ public class PermissionManager {
     this.approvalPrompt = approvalPrompt == null
         ? RejectingCommandApprovalPrompt.INSTANCE
         : approvalPrompt;
+    this.sandbox = sandbox;
+    this.allowSandboxAutoApprove = allowSandboxAutoApprove;
+    this.headless = headless;
     this.allowedPaths.add(this.workspaceRoot);
     if (this.modeController != null) this.modeController.bindPermissions(this);
     loadStore();
+  }
+
+  /** 无头会话用：标记是否允许沙箱自动放行。改前询问下仍失败关闭。 */
+  public PermissionManager withAllowSandboxAutoApprove(boolean allow) {
+    return new PermissionManager(workspaceRoot, store, prompt, modeController, approvalPrompt, networkGrants,
+        sandbox, allow, headless);
+  }
+
+  /** 标记是否为无头或对外 MCP 会话。无头改前询问仍走原有提示策略，保持失败关闭。 */
+  public PermissionManager withHeadless(boolean headless) {
+    return new PermissionManager(workspaceRoot, store, prompt, modeController, approvalPrompt, networkGrants,
+        sandbox, allowSandboxAutoApprove, headless);
   }
 
   public ModeController modeController() {
@@ -97,7 +131,8 @@ public class PermissionManager {
       CommandApprovalPrompt newApprovalPrompt, SessionNetworkGrants grants) {
     CommandApprovalPrompt nextApproval = newApprovalPrompt == null ? approvalPrompt : newApprovalPrompt;
     SessionNetworkGrants nextGrants = grants == null ? networkGrants : grants;
-    return new PermissionManager(workspaceRoot, store, newPrompt, mode, nextApproval, nextGrants);
+    return new PermissionManager(workspaceRoot, store, newPrompt, mode, nextApproval, nextGrants,
+        sandbox, allowSandboxAutoApprove, headless);
   }
 
   public void beginTurn() {
@@ -124,7 +159,9 @@ public class PermissionManager {
   }
 
   /**
-   * 按当前模式判定写文件。计划和只读直接拒绝；{@code EDIT_TURN} 以模式控制器为准，不再逐个询问路径。
+   * 按当前模式判定写文件。计划和只读直接拒绝；
+   * 改前询问和本轮允许编辑下工作区内路径直接允许，不再逐个询问路径，本轮结束后集中审查 Diff；
+   * 全部询问仍逐个问路径。
    */
   public WritePermission checkWrite(Path path) {
     Path normalized = normalize(path);
@@ -140,6 +177,14 @@ public class PermissionManager {
         || matchesPath(normalized, turnAllowedEdits)
         || matchesPath(normalized, allowedEdits)
         || matchesToolRule("Edit", workspaceRelative(normalized), allowedEditRules)) {
+      return WritePermission.allow();
+    }
+    // 改前询问下工作区内可写路径直接允许，不再逐个问路径。本轮结束后由 TurnReviewService 集中审查。
+    // 无头和对外 MCP 仍走原有提示策略，保持失败关闭。
+    if (mode == AgentMode.ASK && !headless) {
+      if (!canRead(normalized)) {
+        return WritePermission.deny("Write path is not allowed: " + normalized);
+      }
       return WritePermission.allow();
     }
     if (!canRead(normalized)) {
@@ -199,13 +244,17 @@ public class PermissionManager {
       return CommandAuthorization.deny("Command requires approval: " + String.join(" ", prepend(command, args)));
     }
     String signature = String.join(" ", prepend(command, args));
-    String danger = classifyDangerousCommand(command, args);
+    String highStakes = classifyHighStakesCommand(command, args);
     boolean rememberedAllow = turnAllowedCommands.contains(signature)
         || allowedCommands.contains(signature)
         || matchesToolRule("Bash", signature, allowedCommandRules);
+    // 已隔离且沙箱能关住的非高后果、非联网、无外部路径命令直接放行，不弹合并确认。
+    if (considerCommandApproval && !rememberedAllow && canSandboxAutoApprove(command, args, highStakes)) {
+      return CommandAuthorization.allow(false, List.of());
+    }
     boolean needsCommandApproval = considerCommandApproval
         && !rememberedAllow
-        && (danger != null || currentMode() == AgentMode.ASK_ALL);
+        && (highStakes != null || currentMode() == AgentMode.ASK_ALL);
     List<String> parsedHosts = retryHosts != null && !retryHosts.isEmpty()
         ? retryHosts.stream().filter(host -> host != null && !host.isBlank()).toList()
         : KnownNetworkCommands.hosts(command, args);
@@ -224,12 +273,17 @@ public class PermissionManager {
       }
       return CommandAuthorization.allow(allowNetwork || alreadyGrantedUnparsed(command, args), pendingOutside);
     }
+    List<CommandRemember> rememberChoices = needsCommandApproval
+        ? List.of(CommandRemember.NONE, CommandRemember.TURN, CommandRemember.ALWAYS)
+        : List.of();
     CommandApprovalDecision decision = approvalPrompt.approve(new CommandApprovalRequest(
-        signature, needsCommandApproval, danger, needsNetwork, pendingHosts, pendingOutside));
+        signature, needsCommandApproval, highStakes, needsNetwork, pendingHosts, pendingOutside,
+        needsCommandApproval, rememberChoices));
     if (decision == null || !decision.commandAllowed()) {
-      String reason = danger == null ? signature : danger;
+      String reason = highStakes == null ? signature : highStakes;
       return CommandAuthorization.deny("Command requires approval: " + reason);
     }
+    applyCommandRemember(signature, decision.remember());
     for (String host : decision.allowedNetworkHosts()) {
       if (host == null || host.isBlank()) continue;
       boolean requested = pendingHosts.stream().anyMatch(pending -> pending.equalsIgnoreCase(host));
@@ -257,12 +311,56 @@ public class PermissionManager {
     return CommandAuthorization.allow(needsNetwork && networkAllowed || alreadyGranted(command, args), allowedOutside);
   }
 
+  /** 按记住范围写回本轮或持久允许。 */
+  private void applyCommandRemember(String signature, CommandRemember remember) {
+    if (remember == null) return;
+    switch (remember) {
+      case TURN -> turnAllowedCommands.add(signature);
+      case ALWAYS -> {
+        allowedCommands.add(signature);
+        persist();
+      }
+      default -> {
+      }
+    }
+  }
+
+  /**
+   * 已隔离且沙箱能关住、又不是高后果、不是已知联网、没有外部路径的命令可以直接放行。
+   * 只在交互会话（{@code allowSandboxAutoApprove} 为真）和改前询问或本轮允许编辑下生效。
+   */
+  private boolean canSandboxAutoApprove(String command, List<String> args, String highStakes) {
+    if (!allowSandboxAutoApprove || sandbox == null) return false;
+    SandboxStatus status = sandbox.status();
+    if (status == null || !status.isolated()) return false;
+    AgentMode mode = currentMode();
+    if (mode != AgentMode.ASK && mode != AgentMode.EDIT_TURN) return false;
+    if (highStakes != null) return false;
+    if (KnownNetworkCommands.needsNetwork(command, args)) return false;
+    return pendingOutsidePaths(args, List.of()).isEmpty();
+  }
+
   void rememberCommandDecision(String signature, PermissionResponse response) {
     rememberFeedback(response);
     applyCommandDecision(signature, response.decision());
   }
 
   public String classifyDangerousCommand(String command, List<String> args) {
+    String highStakes = classifyHighStakesCommand(command, args);
+    if (highStakes != null) return highStakes;
+    String canonical = canonicalCommand(command);
+    // 运行时解释器仍按危险命令展示，但 authorizeCommand 用 classifyHighStakesCommand 决定是否询问
+    if (List.of("node", "python", "python3", "bash", "sh", "cmd", "pwsh", "powershell").contains(canonical)) {
+      return command + " can execute arbitrary local code";
+    }
+    return null;
+  }
+
+  /**
+   * 高后果命令：删除、提权、关机、容器和集群控制、Git 破坏性操作、包发布。
+   * 运行时解释器（sh/bash/node/python 等）不算高后果，已隔离时可在沙箱中直接跑。
+   */
+  public String classifyHighStakesCommand(String command, List<String> args) {
     String canonical = canonicalCommand(command);
     // 破坏性文件操作
     if (List.of("rm", "rmdir", "del").contains(canonical)) return command + " can delete files";
@@ -293,10 +391,6 @@ public class PermissionManager {
     }
     // 包管理器 / 镜像源
     if ("npm".equals(canonical) && args.contains("publish")) return "npm publish affects a registry";
-    // 运行时解释器
-    if (List.of("node", "python", "python3", "bash", "sh", "cmd", "pwsh", "powershell").contains(canonical)) {
-      return command + " can execute arbitrary local code";
-    }
     return null;
   }
 

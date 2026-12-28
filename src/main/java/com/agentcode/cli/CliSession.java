@@ -52,6 +52,7 @@ final class CliSession {
   ConsolePlanConfirmPrompt planConfirmPrompt;
   ConsoleSecretReadPrompt secretReadPrompt;
   ConsoleCommandApprovalPrompt commandApprovalPrompt;
+  ConsoleTurnReviewPrompt turnReviewPrompt;
   final SessionNetworkGrants networkGrants = new SessionNetworkGrants();
   String sessionId;
   int savedCount;
@@ -363,6 +364,9 @@ final class CliSession {
     loop.setExperienceRecorder(experience);
     loop.setVerifyAfterEdit(true);
     loop.setSessionEditTracker(editTracker);
+    if (turnReviewPrompt != null && checkpointService != null) {
+      loop.setTurnReviewService(new com.agentcode.tools.TurnReviewService(checkpointService, turnReviewPrompt));
+    }
     turns = new CliTurnExecutor(loop);
   }
 

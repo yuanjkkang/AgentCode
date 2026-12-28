@@ -687,8 +687,7 @@ final class TuiRenderer {
     sb.append(Ansi.YELLOW).append(Ansi.BOLD).append("确认计划").append(Ansi.RESET).append("\n\n");
     String planText = pending.request().planText() == null ? "" : pending.request().planText();
     sb.append(planText).append("\n\n");
-    sb.append("选 1 之后改文件仍先问路径，再确认 Diff。\n");
-    sb.append("选 2 之后仍确认每一次 Diff。\n\n");
+    sb.append(com.agentcode.mode.PlanConfirmNotes.text()).append("\n\n");
     sb.append("[1] 确认并开始执行\n");
     sb.append("[2] 确认并本轮允许编辑\n");
     sb.append("[3] 继续修改计划\n");
@@ -736,14 +735,23 @@ final class TuiRenderer {
       sb.append(request.outsidePaths().stream().map(Object::toString).reduce((a, b) -> a + ", " + b).orElse(""));
       sb.append('\n');
     }
-    sb.append("\n[1] 允许本次请求\n[2] 拒绝\n");
+    sb.append("\n[1] 允许本次请求\n");
+    if (request.canRemember()) {
+        sb.append("[t] 本轮允许这条命令\n");
+        sb.append("[a] 始终允许这条命令\n");
+    }
+    sb.append("[2] 拒绝\n");
     if (request.networkHosts().size() > 1) {
       for (int i = 0; i < request.networkHosts().size(); i++) {
         sb.append('[').append(i + 3).append("] 只记住 ").append(request.networkHosts().get(i)).append('\n');
       }
     }
     sb.append('\n');
-    sb.append(Ansi.DIM).append("按 1 允许本次请求，按 2 或回车拒绝。多个主机时可按对应编号只记住其中一个，命令仍要等全部主机允许后才会执行。").append(Ansi.RESET);
+    sb.append(Ansi.DIM).append("按 1 允许本次请求，按 2 或回车拒绝。");
+    if (request.canRemember()) {
+        sb.append("按 t 本轮允许，按 a 始终允许。");
+    }
+    sb.append("多个主机时可按对应编号只记住其中一个，命令仍要等全部主机允许后才会执行。").append(Ansi.RESET);
     return PanelRenderer.renderFeedPanel("Command Approval", sb.toString(), termWidth, null);
   }
 

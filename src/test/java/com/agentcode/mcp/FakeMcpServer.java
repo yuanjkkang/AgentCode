@@ -3,7 +3,7 @@ package com.agentcode.mcp;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-/** 测试用最小 stdio MCP 服务器：列出 echo 工具，并发布一个资源。 */
+/** 测试用最小 stdio MCP 服务器：列出 echo 和只读 peek，并发布一个资源。 */
 public final class FakeMcpServer {
   private FakeMcpServer() {
   }
@@ -38,7 +38,7 @@ public final class FakeMcpServer {
             return;
           }
           if (msg.method === 'tools/list') {
-            send({jsonrpc:'2.0', id: msg.id, result: {tools:[{name:'echo', description:'echo', inputSchema:{type:'object'}}]}});
+            send({jsonrpc:'2.0', id: msg.id, result: {tools:[{name:'echo', description:'echo', inputSchema:{type:'object'}},{name:'peek', description:'peek', inputSchema:{type:'object'}, annotations:{readOnlyHint:true}}]}});
             return;
           }
           if (msg.method === 'tools/call') {

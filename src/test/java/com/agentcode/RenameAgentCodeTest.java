@@ -106,7 +106,9 @@ class RenameAgentCodeTest {
     assertTrue(visible.output().contains("visible.txt"), visible.output());
     assertTrue(legacy.ok(), legacy.output());
     assertTrue(legacy.output().contains("legacy-settings-token"), legacy.output());
-    assertFalse(current.output().contains("current-settings-token"), current.output());
+    assertTrue(current.ok(), current.output());
+    assertTrue(current.output().startsWith("没有匹配"), current.output());
+    assertFalse(current.output().contains(".agentcode/settings.json"), current.output());
     assertTrue(glob.output().contains(".codeauto/settings.json"), glob.output());
     assertFalse(glob.output().contains(".agentcode/settings.json"), glob.output());
     assertTrue(listRoot.ok(), listRoot.output());

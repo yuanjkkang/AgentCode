@@ -85,13 +85,41 @@ public class GrepFilesTool implements ToolDefinition {
         if (truncated) break;
       }
     }
+    String skip = com.agentcode.fs.PathRuleService.skipSummary(skipped);
+    if (matches.isEmpty()) {
+      String path = JsonSchemas.text(input, "path", ".");
+      String output = "没有匹配。pattern=" + pattern + " path=" + path
+          + " match=" + (regex ? "regex" : "text");
+      if (!regex && looksLikeRegex(pattern)) {
+        output = output + "\n当前按普通文本匹配。若要按正则搜索，请把 regex 设为 true。";
+      }
+      if (!skip.isBlank()) output = output + "\n" + skip;
+      return ToolResult.ok(output);
+    }
     String output = String.join("\n", matches);
     if (truncated) {
       output = output + (output.isBlank() ? "" : "\n") + "[truncated: maxResults=" + maxResults + "]";
     }
-    String skip = com.agentcode.fs.PathRuleService.skipSummary(skipped);
     if (!skip.isBlank()) output = output + (output.isBlank() ? "" : "\n") + skip;
     return ToolResult.ok(output);
+  }
+
+  /** 普通文本模式下，模式里出现常见正则写法时提示可打开 regex。 */
+  static boolean looksLikeRegex(String pattern) {
+    if (pattern == null || pattern.isBlank()) return false;
+    return pattern.contains("|")
+        || pattern.contains(".*")
+        || pattern.contains("\\w")
+        || pattern.contains("[")
+        || hasUnescapedParen(pattern);
+  }
+
+  private static boolean hasUnescapedParen(String pattern) {
+    for (int i = 0; i < pattern.length(); i++) {
+      if (pattern.charAt(i) != '(') continue;
+      if (i == 0 || pattern.charAt(i - 1) != '\\') return true;
+    }
+    return false;
   }
 
   private static boolean matches(String line, String pattern, Pattern compiled) {

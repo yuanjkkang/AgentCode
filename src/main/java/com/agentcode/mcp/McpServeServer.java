@@ -60,7 +60,10 @@ public final class McpServeServer {
         SavedRuleOrDenyPrompt.INSTANCE,
         mode,
         RejectingCommandApprovalPrompt.INSTANCE,
-        new SessionNetworkGrants());
+        new SessionNetworkGrants(),
+        services.commandSandbox(),
+        false,
+        true);
     this.mode.bindPermissions(this.permissions);
     PathRuleService rules = PathRuleService.defaultFor(cwd);
     rules.reload(cwd);

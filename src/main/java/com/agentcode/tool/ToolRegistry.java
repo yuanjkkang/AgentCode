@@ -2,6 +2,7 @@ package com.agentcode.tool;
 
 import com.agentcode.mode.AgentMode;
 import com.agentcode.mode.ToolAccessPolicy;
+import com.agentcode.mode.TurnIntent;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -41,8 +42,12 @@ public class ToolRegistry {
     AgentMode mode = context == null || context.modeController() == null
         ? null
         : context.modeController().current();
-    if (mode != null && !ToolAccessPolicy.allows(mode, toolName)) {
-      return ToolResult.error(ToolAccessPolicy.denialMessage(mode, describeDeniedAction(toolName)));
+    TurnIntent intent = context == null || context.turnIntent() == null
+        ? TurnIntent.WORK
+        : context.turnIntent();
+    if (!ToolAccessPolicy.allows(mode, intent, toolName, false)) {
+      return ToolResult.error(ToolAccessPolicy.denialMessage(
+          mode, intent, toolName, describeDeniedAction(toolName)));
     }
     try {
       return tool.run(input, context);

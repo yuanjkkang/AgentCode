@@ -50,6 +50,9 @@ class AgentCodeWebServerReviewTest {
         model, new PermissionManager(cwd))) {
       int port = server.start(0);
       String sessionId = post(port, "/api/sessions", "{}").path("active").asText();
+      // 全部询问模式下改文件仍先问路径，再确认每一次 Diff。
+      assertEquals(200, postStatus(port, "/api/sessions/" + sessionId + "/mode",
+          "{\"mode\":\"ASK_ALL\"}"));
       assertEquals(200, postStatus(port, "/api/sessions/" + sessionId + "/messages",
           "{\"content\":\"please write a file\"}"));
 
@@ -77,6 +80,9 @@ class AgentCodeWebServerReviewTest {
         model, new PermissionManager(cwd))) {
       int port = server.start(0);
       String sessionId = post(port, "/api/sessions", "{}").path("active").asText();
+      // 全部询问模式下改文件仍先问路径，再确认每一次 Diff。
+      assertEquals(200, postStatus(port, "/api/sessions/" + sessionId + "/mode",
+          "{\"mode\":\"ASK_ALL\"}"));
       assertEquals(200, postStatus(port, "/api/sessions/" + sessionId + "/messages",
           "{\"content\":\"please write a file\"}"));
 
@@ -87,6 +93,24 @@ class AgentCodeWebServerReviewTest {
       JsonNode review = waitFor(port, "pendingReviews");
       assertEquals(200, postStatus(port, "/api/reviews/" + review.path("id").asText(),
           "{\"accepted\":true,\"feedback\":\"\"}"));
+
+      waitUntilIdle(port, sessionId);
+      assertEquals("after", Files.readString(cwd.resolve("note.txt")));
+    }
+  }
+
+  @Test
+  void askModeWritesDirectlyWithoutPerWriteDiff() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-web-review-ask");
+    Files.writeString(cwd.resolve("note.txt"), "before");
+    ModelAdapter model = writeModel("note.txt", "after");
+    try (var server = new AgentCodeWebServer(cwd, RuntimeConfig.DEFAULTS, DefaultTools.create(),
+        model, new PermissionManager(cwd))) {
+      int port = server.start(0);
+      String sessionId = post(port, "/api/sessions", "{}").path("active").asText();
+      // 改前询问下工作区内改文件直接写入，不再逐个问路径或确认 Diff。
+      assertEquals(200, postStatus(port, "/api/sessions/" + sessionId + "/messages",
+          "{\"content\":\"please write a file\"}"));
 
       waitUntilIdle(port, sessionId);
       assertEquals("after", Files.readString(cwd.resolve("note.txt")));

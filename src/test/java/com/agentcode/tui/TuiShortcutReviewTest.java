@@ -28,38 +28,13 @@ class TuiShortcutReviewTest {
     ExecutorService worker = Executors.newSingleThreadExecutor();
     try {
       Future<Boolean> submitted = worker.submit(() -> TuiCommands.execute("/write hello.txt::after", app));
-      waitUntilPending(app);
-      assertTrue(submitted.get(1, TimeUnit.SECONDS), "快捷命令应在审查等待期间把控制权交回事件循环");
-      assertNotNull(app.pendingApproval() != null ? app.pendingApproval() : app.pendingReview());
-
-      if (app.pendingApproval() != null) {
-        app.pendingApproval().future().complete(new PermissionResponse(PermissionDecision.ALLOW_ONCE));
-        waitUntilReview(app);
-      }
-      app.pendingReview().future().complete(com.agentcode.tool.FileReviewDecision.accept());
+      assertTrue(submitted.get(1, TimeUnit.SECONDS), "快捷命令应在写入完成后把控制权交回事件循环");
+      // 改前询问下工作区内改文件直接写入，不再逐个问路径或确认 Diff。
       waitUntilFile(cwd.resolve("hello.txt"), "after");
       assertEquals("after", Files.readString(cwd.resolve("hello.txt")));
     } finally {
       worker.shutdownNow();
     }
-  }
-
-  private static void waitUntilPending(TuiApp app) throws Exception {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-    while (System.nanoTime() < deadline) {
-      if (app.pendingApproval() != null || app.pendingReview() != null) return;
-      Thread.sleep(20);
-    }
-    throw new AssertionError("快捷命令没有进入权限或 Diff 审查");
-  }
-
-  private static void waitUntilReview(TuiApp app) throws Exception {
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-    while (System.nanoTime() < deadline) {
-      if (app.pendingReview() != null) return;
-      Thread.sleep(20);
-    }
-    throw new AssertionError("权限通过后没有进入 Diff 审查");
   }
 
   private static void waitUntilFile(Path file, String expected) throws Exception {
@@ -68,6 +43,6 @@ class TuiShortcutReviewTest {
       if (Files.exists(file) && expected.equals(Files.readString(file))) return;
       Thread.sleep(20);
     }
-    throw new AssertionError("接受审查后文件没有更新");
+    throw new AssertionError("写入后文件没有更新");
   }
 }

@@ -73,7 +73,7 @@ final class WebCommandApprovalBroker {
       if (requested) paths.add(normalized);
     }
     boolean unparsed = request.needsNetwork() && request.networkHosts().isEmpty() && decision.allowUnparsedNetwork();
-    return new CommandApprovalDecision(true, hosts, unparsed, paths);
+    return new CommandApprovalDecision(true, hosts, unparsed, paths, decision.remember());
   }
 
   void endTurn(String sessionId) {

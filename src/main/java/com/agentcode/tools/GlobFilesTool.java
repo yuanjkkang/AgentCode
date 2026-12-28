@@ -61,11 +61,17 @@ public class GlobFilesTool implements ToolDefinition {
         }
       }
     }
+    String skip = com.agentcode.fs.PathRuleService.skipSummary(skipped);
+    if (matches.isEmpty()) {
+      String path = JsonSchemas.text(input, "path", ".");
+      String output = "没有匹配。pattern=" + pattern + " path=" + path;
+      if (!skip.isBlank()) output = output + "\n" + skip;
+      return ToolResult.ok(output);
+    }
     String output = String.join("\n", matches);
     if (truncated) {
       output = output + (output.isBlank() ? "" : "\n") + "[truncated: maxResults=" + maxResults + "]";
     }
-    String skip = com.agentcode.fs.PathRuleService.skipSummary(skipped);
     if (!skip.isBlank()) output = output + (output.isBlank() ? "" : "\n") + skip;
     return ToolResult.ok(output);
   }

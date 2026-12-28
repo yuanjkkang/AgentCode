@@ -5,6 +5,7 @@ import com.agentcode.fs.RejectingSecretReadPrompt;
 import com.agentcode.fs.SecretReadPrompt;
 import com.agentcode.hooks.HookService;
 import com.agentcode.mode.ModeController;
+import com.agentcode.mode.TurnIntent;
 import com.agentcode.permissions.PermissionManager;
 import java.nio.file.Path;
 
@@ -21,6 +22,7 @@ import java.nio.file.Path;
  * 未注入 {@link HookService} 时，探索子循环不跑钩子。
  * {@code supportsImages} 由装配层按当前模型写入；未写入时不能看图。
  * {@code maxSteps} 由主循环写入；探索子循环优先使用该值，避免并发会话改写共享运行器。
+ * {@code turnIntent} 缺省为修改轮；评估轮由主循环写到单次调用副本上。
  */
 public record ToolContext(
     Path cwd,
@@ -35,99 +37,108 @@ public record ToolContext(
     TestRunStore testRunStore,
     HookService hookService,
     boolean supportsImages,
-    int maxSteps
+    int maxSteps,
+    TurnIntent turnIntent
 ) {
 
   public ToolContext(Path cwd, PermissionManager permissions) {
     this(cwd, permissions, null, null, RejectingFileReviewPrompt.INSTANCE, null, null,
-        RejectingSecretReadPrompt.INSTANCE, false, null, null, false, 0);
+        RejectingSecretReadPrompt.INSTANCE, false, null, null, false, 0, TurnIntent.WORK);
   }
 
   public ToolContext(Path cwd, PermissionManager permissions, String toolCallId) {
     this(cwd, permissions, toolCallId, null, RejectingFileReviewPrompt.INSTANCE, null, null,
-        RejectingSecretReadPrompt.INSTANCE, false, null, null, false, 0);
+        RejectingSecretReadPrompt.INSTANCE, false, null, null, false, 0, TurnIntent.WORK);
   }
 
   public ToolContext(Path cwd, PermissionManager permissions, String toolCallId, String turnId) {
     this(cwd, permissions, toolCallId, turnId, RejectingFileReviewPrompt.INSTANCE, null, null,
-        RejectingSecretReadPrompt.INSTANCE, false, null, null, false, 0);
+        RejectingSecretReadPrompt.INSTANCE, false, null, null, false, 0, TurnIntent.WORK);
   }
 
   public ToolContext(Path cwd, PermissionManager permissions, String toolCallId, String turnId,
       FileReviewPrompt fileReviewPrompt) {
     this(cwd, permissions, toolCallId, turnId, fileReviewPrompt, null, null,
-        RejectingSecretReadPrompt.INSTANCE, false, null, null, false, 0);
+        RejectingSecretReadPrompt.INSTANCE, false, null, null, false, 0, TurnIntent.WORK);
   }
 
   public ToolContext {
     if (fileReviewPrompt == null) fileReviewPrompt = RejectingFileReviewPrompt.INSTANCE;
     if (secretReadPrompt == null) secretReadPrompt = RejectingSecretReadPrompt.INSTANCE;
+    if (turnIntent == null) turnIntent = TurnIntent.WORK;
   }
 
   public ToolContext withToolCallId(String toolCallId) {
     return copy(this.cwd, this.permissions, toolCallId, this.turnId, this.fileReviewPrompt,
         this.modeController, this.pathRuleService, this.secretReadPrompt, this.headless,
-        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps);
+        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps, this.turnIntent);
   }
 
   public ToolContext withTurnId(String turnId) {
     return copy(this.cwd, this.permissions, this.toolCallId, turnId, this.fileReviewPrompt,
         this.modeController, this.pathRuleService, this.secretReadPrompt, this.headless,
-        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps);
+        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps, this.turnIntent);
   }
 
   public ToolContext withFileReviewPrompt(FileReviewPrompt fileReviewPrompt) {
     return copy(this.cwd, this.permissions, this.toolCallId, this.turnId, fileReviewPrompt,
         this.modeController, this.pathRuleService, this.secretReadPrompt, this.headless,
-        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps);
+        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps, this.turnIntent);
   }
 
   public ToolContext withModeController(ModeController modeController) {
     return copy(this.cwd, this.permissions, this.toolCallId, this.turnId, this.fileReviewPrompt,
         modeController, this.pathRuleService, this.secretReadPrompt, this.headless,
-        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps);
+        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps, this.turnIntent);
   }
 
   public ToolContext withPathRuleService(PathRuleService pathRuleService) {
     return copy(this.cwd, this.permissions, this.toolCallId, this.turnId, this.fileReviewPrompt,
         this.modeController, pathRuleService, this.secretReadPrompt, this.headless,
-        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps);
+        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps, this.turnIntent);
   }
 
   public ToolContext withSecretReadPrompt(SecretReadPrompt secretReadPrompt) {
     return copy(this.cwd, this.permissions, this.toolCallId, this.turnId, this.fileReviewPrompt,
         this.modeController, this.pathRuleService, secretReadPrompt, this.headless,
-        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps);
+        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps, this.turnIntent);
   }
 
   public ToolContext withHeadless(boolean headless) {
     return copy(this.cwd, this.permissions, this.toolCallId, this.turnId, this.fileReviewPrompt,
         this.modeController, this.pathRuleService, this.secretReadPrompt, headless,
-        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps);
+        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps, this.turnIntent);
   }
 
   public ToolContext withTestRunStore(TestRunStore testRunStore) {
     return copy(this.cwd, this.permissions, this.toolCallId, this.turnId, this.fileReviewPrompt,
         this.modeController, this.pathRuleService, this.secretReadPrompt, this.headless,
-        testRunStore, this.hookService, this.supportsImages, this.maxSteps);
+        testRunStore, this.hookService, this.supportsImages, this.maxSteps, this.turnIntent);
   }
 
   public ToolContext withHookService(HookService hookService) {
     return copy(this.cwd, this.permissions, this.toolCallId, this.turnId, this.fileReviewPrompt,
         this.modeController, this.pathRuleService, this.secretReadPrompt, this.headless,
-        this.testRunStore, hookService, this.supportsImages, this.maxSteps);
+        this.testRunStore, hookService, this.supportsImages, this.maxSteps, this.turnIntent);
   }
 
   public ToolContext withSupportsImages(boolean supportsImages) {
     return copy(this.cwd, this.permissions, this.toolCallId, this.turnId, this.fileReviewPrompt,
         this.modeController, this.pathRuleService, this.secretReadPrompt, this.headless,
-        this.testRunStore, this.hookService, supportsImages, this.maxSteps);
+        this.testRunStore, this.hookService, supportsImages, this.maxSteps, this.turnIntent);
   }
 
   public ToolContext withMaxSteps(int maxSteps) {
     return copy(this.cwd, this.permissions, this.toolCallId, this.turnId, this.fileReviewPrompt,
         this.modeController, this.pathRuleService, this.secretReadPrompt, this.headless,
-        this.testRunStore, this.hookService, this.supportsImages, maxSteps);
+        this.testRunStore, this.hookService, this.supportsImages, maxSteps, this.turnIntent);
+  }
+
+  /** 把本轮目标写到单次调用副本上，不改循环持有的上下文。 */
+  public ToolContext withTurnIntent(TurnIntent turnIntent) {
+    return copy(this.cwd, this.permissions, this.toolCallId, this.turnId, this.fileReviewPrompt,
+        this.modeController, this.pathRuleService, this.secretReadPrompt, this.headless,
+        this.testRunStore, this.hookService, this.supportsImages, this.maxSteps, turnIntent);
   }
 
   private static ToolContext copy(
@@ -143,10 +154,11 @@ public record ToolContext(
       TestRunStore testRunStore,
       HookService hookService,
       boolean supportsImages,
-      int maxSteps
+      int maxSteps,
+      TurnIntent turnIntent
   ) {
     return new ToolContext(cwd, permissions, toolCallId, turnId, fileReviewPrompt,
         modeController, pathRuleService, secretReadPrompt, headless, testRunStore, hookService,
-        supportsImages, maxSteps);
+        supportsImages, maxSteps, turnIntent);
   }
 }

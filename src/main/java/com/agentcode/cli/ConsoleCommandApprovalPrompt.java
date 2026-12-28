@@ -39,6 +39,8 @@ final class ConsoleCommandApprovalPrompt implements CommandApprovalPrompt {
       print(summary(request));
       if (request.networkHosts().size() > 1) {
         print("输入 y 允许本次列出的全部主机和路径，输入编号只记住对应主机，例如 1，或输入 n 拒绝: ");
+      } else if (request.canRemember()) {
+        print("[y] 允许本次  [t] 本轮允许这条命令  [a] 始终允许这条命令  [n] 拒绝: ");
       } else {
         print("[y] 允许本次请求  [n] 拒绝: ");
       }
@@ -57,7 +59,24 @@ final class ConsoleCommandApprovalPrompt implements CommandApprovalPrompt {
           true,
           request.networkHosts(),
           request.needsNetwork() && request.networkHosts().isEmpty(),
-          request.outsidePaths());
+          request.outsidePaths(),
+          com.agentcode.permissions.CommandRemember.NONE);
+    }
+    if ("t".equalsIgnoreCase(trimmed) && request.canRemember()) {
+      return new CommandApprovalDecision(
+          true,
+          request.networkHosts(),
+          request.needsNetwork() && request.networkHosts().isEmpty(),
+          request.outsidePaths(),
+          com.agentcode.permissions.CommandRemember.TURN);
+    }
+    if ("a".equalsIgnoreCase(trimmed) && request.canRemember()) {
+      return new CommandApprovalDecision(
+          true,
+          request.networkHosts(),
+          request.needsNetwork() && request.networkHosts().isEmpty(),
+          request.outsidePaths(),
+          com.agentcode.permissions.CommandRemember.ALWAYS);
     }
     if (request.networkHosts().size() > 1 && trimmed.matches("[0-9]+(?:\\s*,\\s*[0-9]+)*")) {
       java.util.LinkedHashSet<String> selected = new java.util.LinkedHashSet<>();
@@ -70,7 +89,8 @@ final class ConsoleCommandApprovalPrompt implements CommandApprovalPrompt {
       }
       if (selected.isEmpty()) return CommandApprovalDecision.deny();
       // 编号只记住对应主机。外部路径仍要用户明确允许本次请求后才放开。
-      return new CommandApprovalDecision(true, List.copyOf(selected), false, List.of());
+      return new CommandApprovalDecision(true, List.copyOf(selected), false, List.of(),
+          com.agentcode.permissions.CommandRemember.NONE);
     }
     return CommandApprovalDecision.deny();
   }

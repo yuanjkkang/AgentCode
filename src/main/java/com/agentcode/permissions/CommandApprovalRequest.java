@@ -10,12 +10,22 @@ public record CommandApprovalRequest(
     String commandDanger,
     boolean needsNetwork,
     List<String> networkHosts,
-    List<Path> outsidePaths
+    List<Path> outsidePaths,
+    boolean canRemember,
+    List<CommandRemember> rememberChoices
 ) {
   public CommandApprovalRequest {
     commandSignature = commandSignature == null ? "" : commandSignature;
     commandDanger = commandDanger == null ? "" : commandDanger;
     networkHosts = networkHosts == null ? List.of() : List.copyOf(networkHosts);
     outsidePaths = outsidePaths == null ? List.of() : List.copyOf(outsidePaths);
+    rememberChoices = rememberChoices == null ? List.of() : List.copyOf(rememberChoices);
+  }
+
+  /** 旧调用方兼容：不展示记住选项。 */
+  public CommandApprovalRequest(String commandSignature, boolean needsCommandApproval,
+      String commandDanger, boolean needsNetwork, List<String> networkHosts, List<Path> outsidePaths) {
+    this(commandSignature, needsCommandApproval, commandDanger, needsNetwork, networkHosts, outsidePaths,
+        false, List.of());
   }
 }

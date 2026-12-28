@@ -103,6 +103,9 @@ class AgentCodeWebServerCancelTest {
         model, new PermissionManager(cwd))) {
       int port = server.start(0);
       String sessionId = postSession(port).path("active").asText();
+      // 全部询问模式下改文件仍先问路径，才能测试取消审批。
+      assertEquals(200, postStatus(port, "/api/sessions/" + sessionId + "/mode",
+          "{\"mode\":\"ASK_ALL\"}"));
       assertEquals(200, postStatus(port, "/api/sessions/" + sessionId + "/messages",
           "{\"content\":\"please write a file\"}"));
       waitUntilPendingApproval(port);

@@ -22,6 +22,9 @@ import com.agentcode.mode.PlanConfirmPrompt;
 import com.agentcode.mode.PlanConfirmRequest;
 import com.agentcode.mode.RejectingPlanConfirmPrompt;
 import com.agentcode.mode.ToolAccessPolicy;
+import com.agentcode.mode.TurnIntent;
+import com.agentcode.mode.TurnIntentClassifier;
+import com.agentcode.mcp.McpBackedTool;
 import com.agentcode.mcp.SessionMcpCatalog;
 import com.agentcode.model.ModelAdapter;
 import com.agentcode.tool.SessionEditTracker;
@@ -35,6 +38,7 @@ import com.agentcode.tool.TurnVerificationState;
 import com.agentcode.tool.VerificationOutcome;
 import com.agentcode.tool.VerificationStatus;
 import com.agentcode.tools.TestCommandDetector;
+import com.agentcode.tools.TurnReviewService;
 import com.agentcode.tools.VerifyCommandResolver;
 import com.agentcode.tools.VerifyResolveResult;
 import com.agentcode.tools.VerifyResolveStatus;
@@ -43,6 +47,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * 执行一轮用户请求，直到最终助手回复、工具等待用户、协作式取消，或达到步数上限。
@@ -83,6 +88,11 @@ public class AgentLoop {
   private String turnTaskText = "";
   private boolean trimNoticeSent;
   private int remainingSteps;
+  private TurnReviewService turnReviewService;
+  private String turnStartCheckpoint;
+  private TurnIntent currentTurnIntent = TurnIntent.WORK;
+  private long turnStartedAtMillis;
+  private int turnToolCalls;
 
   public AgentLoop(ModelAdapter model, ToolRegistry tools, ToolContext toolContext, int maxSteps) {
     this(model, tools, toolContext, maxSteps, AgentLoopListener.NOOP, DEFAULT_CONTEXT_WINDOW);
@@ -127,7 +137,7 @@ public class AgentLoop {
       compactIfNeeded(state, step);
       if (stopIfCancelled(state)) return finishTurn(state.messages);
 
-      AgentStep next = model.next(requestMessages(state.messages), listener, visibleTools());
+      AgentStep next = callModel(state);
       if (next == null) {
         state.messages.add(new ChatMessage.AssistantMessage("(Internal error: model returned null response)"));
         if (maybeVerify(state, true)) {
@@ -214,8 +224,9 @@ public class AgentLoop {
     this.testRunStore = testRunStore;
   }
 
-  /** 计划或只读模式不允许钩子改工作区文件。未注入模式时保持可写。 */
+  /** 计划、只读或评估轮不允许钩子改工作区文件。未注入模式且非评估轮时保持可写。 */
   private boolean hookMayWriteWorkspace() {
+    if (currentTurnIntent == TurnIntent.ANSWER) return false;
     ModeController mode = toolContext.modeController();
     if (mode == null) return true;
     AgentMode current = mode.current();
@@ -267,6 +278,11 @@ public class AgentLoop {
     this.sessionEditTracker = sessionEditTracker;
   }
 
+  /** 注入本轮审查服务。未注入时改前询问下不集中审查。 */
+  public void setTurnReviewService(TurnReviewService turnReviewService) {
+    this.turnReviewService = turnReviewService;
+  }
+
   /** 写文件或跑命令成功后立刻失效摘要，后续请求重新扫描。 */
   private void invalidateRepoMapIfNeeded(String toolName, ToolResult result) {
     if (repoMapService == null || result == null || !result.ok()) return;
@@ -316,16 +332,22 @@ public class AgentLoop {
     if (experienceRecorder != null) experienceRecorder.beginTurn();
     turnVerification = verifyAfterEdit ? new TurnVerificationState() : null;
     turnTaskText = lastRealUserTask(messages);
+    currentTurnIntent = TurnIntentClassifier.classify(turnTaskText);
+    turnStartedAtMillis = System.currentTimeMillis();
+    turnToolCalls = 0;
     trimNoticeSent = false;
     remainingSteps = maxSteps;
-    return new TurnState(messages, UUID.randomUUID().toString().substring(0, 8));
+    TurnState state = new TurnState(messages, UUID.randomUUID().toString().substring(0, 8));
+    state.intent = currentTurnIntent;
+    return state;
   }
 
   /** 尽力创建检查点。失败只记日志，本轮继续。 */
   private void createCheckpointIfConfigured() {
+    turnStartCheckpoint = null;
     if (checkpointService == null) return;
     try {
-      checkpointService.createCheckpoint(toolContext.cwd(), turnCount++);
+      turnStartCheckpoint = checkpointService.createCheckpoint(toolContext.cwd(), turnCount++).orElse(null);
     } catch (Exception error) {
       System.err.println("[AgentCode] Checkpoint creation failed: " + error.getMessage());
     }
@@ -341,6 +363,7 @@ public class AgentLoop {
     listener.onContextStats(stats);
     if (step != 0 || !needsFullCompact(stats)) return;
 
+    emitTurnActivity("compacting", "compact");
     CompactService.CompactResult compact = CompactService.compactWithStats(
         state.messages, DEFAULT_COMPACT_TAIL_MESSAGES, contextWindow, toolContext.cwd(), model);
     if (compact.summary() == null) return;
@@ -437,7 +460,10 @@ public class AgentLoop {
         return batch;
       }
       listener.onToolStart(call.toolName(), call.input());
-      ToolContext callContext = toolContext.withTurnId(state.turnId).withToolCallId(call.id());
+      turnToolCalls++;
+      emitTurnActivity("running_tool", call.toolName());
+      ToolContext callContext = toolContext.withTurnId(state.turnId).withToolCallId(call.id())
+          .withTurnIntent(state.intent);
       if (testRunStore != null) callContext = callContext.withTestRunStore(testRunStore);
       if (hookService != null) callContext = callContext.withHookService(hookService);
       if (model.supportsImages()) callContext = callContext.withSupportsImages(true);
@@ -454,14 +480,14 @@ public class AgentLoop {
         if (!pre.allowed()) {
           result = ToolResult.error(pre.message());
         } else {
-          result = executeTool(call.toolName(), call.input(), callContext);
+          result = executeTool(call.toolName(), call.input(), callContext, state);
           String postFailure = hookService.postToolUse(call.toolName(), call.input(), callContext.cwd());
           if (postFailure != null && !postFailure.isBlank()) {
             listener.onProgressMessage("PostToolUse 失败：" + postFailure);
           }
         }
       } else {
-        result = executeTool(call.toolName(), call.input(), callContext);
+        result = executeTool(call.toolName(), call.input(), callContext, state);
       }
       if (exploring) {
         listener.onExploreEnd(result == null ? "" : result.output());
@@ -475,6 +501,8 @@ public class AgentLoop {
       }
       notifyTestResultIfRecorded(testsBefore);
       noteTurnProgress(call.toolName(), call.input(), result, testsBefore);
+      noteEmptyGrep(state, call.toolName(), result);
+      emitTurnActivity("waiting_model", "");
       batch.executed.add(new ExecutedToolResult(call, result));
       batch.pendingResults.add(
           new ChatMessage.ToolResultMessage(
@@ -527,6 +555,8 @@ public class AgentLoop {
       if (mode != null) mode.confirmPlan(choice);
       // 内部继续指令只表示计划已确认，不能再走进度分支自动追加用户消息。
       state.messages.add(new ChatMessage.AssistantProgressMessage("计划已确认，本轮继续执行。"));
+      state.intent = TurnIntent.WORK;
+      currentTurnIntent = TurnIntent.WORK;
       state.resetRemainingAfterPlanConfirm = true;
       return Optional.empty();
     }
@@ -600,7 +630,20 @@ public class AgentLoop {
   /** 验证失败且允许继续时返回 empty，让循环再给模型一次机会。 */
   private Optional<List<ChatMessage>> finishOrContinueAfterVerify(TurnState state, boolean allowContinue) {
     if (maybeVerify(state, allowContinue)) return Optional.empty();
+    maybeReviewTurn();
     return Optional.of(finishTurn(state.messages));
+  }
+
+  /**
+   * 改前询问下本轮结束后集中审查工作区改动。用户可以接受或撤销。
+   * 本轮允许编辑跳过审查；全部询问已在每次写入前确认；计划、只读和无头不审查。
+   */
+  private void maybeReviewTurn() {
+    if (turnReviewService == null) return;
+    ModeController mode = toolContext.modeController();
+    if (mode == null || mode.current() != AgentMode.ASK) return;
+    if (toolContext.headless()) return;
+    turnReviewService.openTurnReview(toolContext.cwd(), turnStartCheckpoint);
   }
 
   /**
@@ -609,6 +652,7 @@ public class AgentLoop {
    */
   private boolean maybeVerify(TurnState state, boolean allowContinue) {
     if (turnVerification == null) return false;
+    if (state.intent == TurnIntent.ANSWER) return false;
     ModeController mode = toolContext.modeController();
     if (mode != null && (mode.current() == AgentMode.PLAN || mode.current() == AgentMode.READONLY)) {
       return false;
@@ -636,7 +680,8 @@ public class AgentLoop {
     listener.onVerifyStart(command);
     var input = JsonNodeFactory.instance.objectNode().put("command", command).put("timeout", 300);
     String callId = "verify-" + UUID.randomUUID().toString().substring(0, 8);
-    ToolContext callContext = toolContext.withTurnId(state.turnId).withToolCallId(callId);
+    ToolContext callContext = toolContext.withTurnId(state.turnId).withToolCallId(callId)
+        .withTurnIntent(state.intent);
     if (testRunStore != null) callContext = callContext.withTestRunStore(testRunStore);
     if (hookService != null) callContext = callContext.withHookService(hookService);
     listener.onToolStart("run_command", input);
@@ -647,14 +692,14 @@ public class AgentLoop {
       if (!pre.allowed()) {
         result = ToolResult.error(pre.message());
       } else {
-        result = executeTool("run_command", input, callContext);
+        result = executeTool("run_command", input, callContext, state);
         String postFailure = hookService.postToolUse("run_command", input, callContext.cwd());
         if (postFailure != null && !postFailure.isBlank()) {
           listener.onProgressMessage("PostToolUse 失败：" + postFailure);
         }
       }
     } else {
-      result = executeTool("run_command", input, callContext);
+      result = executeTool("run_command", input, callContext, state);
     }
     listener.onToolResult("run_command", result == null ? "" : result.output(), result == null || !result.ok());
     if (sessionStrategyState != null && result != null
@@ -817,13 +862,14 @@ public class AgentLoop {
     return messages;
   }
 
-  /** 每次模型调用都按当前模式重算可见工具，确认计划后不能沿用启动时的快照。 */
+  /** 每次模型调用都按当前模式和本轮目标重算可见工具，确认计划后不能沿用启动时的快照。 */
   private List<ToolDefinition> visibleTools() {
     List<ToolDefinition> visible = new ArrayList<>(tools.list());
     if (mcpCatalog != null) visible.addAll(mcpCatalog.toolsFor(toolContext.cwd()));
     ModeController mode = toolContext.modeController();
-    if (mode == null) return visible;
-    return ToolAccessPolicy.visibleTools(mode.current(), visible);
+    AgentMode current = mode == null ? null : mode.current();
+    if (current == null && currentTurnIntent != TurnIntent.ANSWER) return visible;
+    return ToolAccessPolicy.visibleTools(current, currentTurnIntent, visible);
   }
 
   /** 工具跑完后若刚写入测试结果，通知界面单独展示，不和普通 tool_result 混在一起。 */
@@ -833,8 +879,16 @@ public class AgentLoop {
     if (latest != null) listener.onTestResult(latest);
   }
 
-  /** 先查内置注册表，未命中再查本会话 MCP 工具，并再次做模式拦截。 */
-  private ToolResult executeTool(String toolName, com.fasterxml.jackson.databind.JsonNode input, ToolContext callContext) {
+  /** 先查内置注册表，未命中再查本会话 MCP 工具，并再次做模式和评估拦截。 */
+  private ToolResult executeTool(
+      String toolName,
+      com.fasterxml.jackson.databind.JsonNode input,
+      ToolContext callContext,
+      TurnState state
+  ) {
+    if ("grep_files".equals(toolName) && state.consecutiveEmptyGreps >= 3) {
+      return ToolResult.error("连续 3 次文本搜索没有匹配。请先根据已读内容作答，不要继续换词搜索。");
+    }
     if (tools.find(toolName) != null) {
       return tools.execute(toolName, input, callContext);
     }
@@ -843,8 +897,13 @@ public class AgentLoop {
       if (dynamic != null) {
         ModeController mode = toolContext.modeController();
         AgentMode current = mode == null ? null : mode.current();
-        if (current != null && !ToolAccessPolicy.allows(current, toolName)) {
-          return ToolResult.error(ToolAccessPolicy.denialMessage(current, "执行 " + toolName));
+        boolean mcpReadOnly = dynamic instanceof McpBackedTool backed && backed.readOnly();
+        TurnIntent intent = callContext == null || callContext.turnIntent() == null
+            ? TurnIntent.WORK
+            : callContext.turnIntent();
+        if (!ToolAccessPolicy.allows(current, intent, toolName, mcpReadOnly)) {
+          return ToolResult.error(ToolAccessPolicy.denialMessage(
+              current, intent, toolName, "执行 " + toolName));
         }
         try {
           return dynamic.run(input, callContext);
@@ -867,8 +926,12 @@ public class AgentLoop {
       copy = new ArrayList<>(mediaAttachmentResolver.resolve(copy, resolveContext));
     }
     ModeController mode = toolContext.modeController();
-    if (mode == null) return copy;
-    copy.add(new ChatMessage.SystemMessage(modeConstraint(mode.current(), toolContext.headless())));
+    String constraint = mode == null ? "" : modeConstraint(mode.current(), toolContext.headless());
+    if (currentTurnIntent == TurnIntent.ANSWER) {
+      String answer = "本轮只要评估，先给出结论；写文件、改文件和跑命令会被拒绝。用户若要修改，需要再发一条明确要求。";
+      constraint = constraint.isBlank() ? answer : constraint + answer;
+    }
+    if (!constraint.isBlank()) copy.add(new ChatMessage.SystemMessage(constraint));
     return copy;
   }
 
@@ -883,10 +946,10 @@ public class AgentLoop {
     return switch (mode) {
       case PLAN -> "当前是计划模式。先探索仓库，再用 present_plan 提交计划。普通问答直接回复，不要调用 present_plan。不要改文件，不要跑命令。";
       case READONLY -> "当前是只读模式。可以读、搜、提问，不要提出改文件或跑命令。";
-      case ASK -> "当前是改前询问。可以改文件和跑命令。改文件仍先问路径，再确认 Diff。只有危险命令才询问。";
+      case ASK -> "当前是改前询问。可以改文件和跑命令。工作区内改文件直接写入，本轮结束后集中审查 Diff。已隔离且沙箱能关住的非删除、非已知联网命令直接跑；删除、联网和外部路径仍询问。";
       case EDIT_TURN -> headless
           ? "当前是本轮允许编辑。可以改文件和跑命令。无头编辑已跳过 Diff 确认，落盘前仍复核磁盘内容。"
-          : "当前是本轮允许编辑。可以改文件和跑命令。不再逐个问路径，仍确认每一次 Diff。";
+          : "当前是本轮允许编辑。可以改文件和跑命令。工作区内改文件直接写入，本轮结束不强制审查 Diff。已隔离且沙箱能关住的非删除、非已知联网命令直接跑；删除、联网和外部路径仍询问。";
       case ASK_ALL -> "当前是全部询问。改文件和跑命令都要先询问，并确认每一次 Diff。";
     };
   }
@@ -896,11 +959,48 @@ public class AgentLoop {
     private final String turnId;
     private int emptyRetries;
     private boolean resetRemainingAfterPlanConfirm;
+    private TurnIntent intent = TurnIntent.WORK;
+    private int consecutiveEmptyGreps;
 
     private TurnState(List<ChatMessage> messages, String turnId) {
       this.messages = messages;
       this.turnId = turnId;
     }
+  }
+
+  /** 调用模型前发出等待状态；超过 3 秒仍未返回时再通知一次。 */
+  private AgentStep callModel(TurnState state) throws Exception {
+    emitTurnActivity("waiting_model", "");
+    AtomicBoolean modelDone = new AtomicBoolean(false);
+    Thread waitNotice = new Thread(() -> {
+      try {
+        Thread.sleep(3000);
+      } catch (InterruptedException ignored) {
+        return;
+      }
+      if (!modelDone.get() && !cancelled) emitTurnActivity("waiting_model", "");
+    }, "agentcode-wait-model");
+    waitNotice.setDaemon(true);
+    waitNotice.start();
+    try {
+      return model.next(requestMessages(state.messages), listener, visibleTools());
+    } finally {
+      modelDone.set(true);
+    }
+  }
+
+  private void emitTurnActivity(String phase, String detail) {
+    if (cancelled) return;
+    long elapsed = turnStartedAtMillis <= 0 ? 0 : Math.max(0, System.currentTimeMillis() - turnStartedAtMillis);
+    listener.onTurnActivity(phase, detail == null ? "" : detail, turnToolCalls, elapsed);
+  }
+
+  /** 空 grep 不算工具失败，但进入本轮连续空搜计数。命中后清零。 */
+  private static void noteEmptyGrep(TurnState state, String toolName, ToolResult result) {
+    if (!"grep_files".equals(toolName) || result == null || !result.ok()) return;
+    String output = result.output() == null ? "" : result.output();
+    if (output.startsWith("没有匹配")) state.consecutiveEmptyGreps++;
+    else state.consecutiveEmptyGreps = 0;
   }
 
   private static final class ToolBatchResult {

@@ -54,7 +54,8 @@ public class McpClient implements AutoCloseable {
           config.name(),
           tool.path("name").asText(),
           tool.path("description").asText(""),
-          tool.path("inputSchema")));
+          tool.path("inputSchema"),
+          tool.path("annotations").path("readOnlyHint").asBoolean(false)));
     }
     return tools;
   }

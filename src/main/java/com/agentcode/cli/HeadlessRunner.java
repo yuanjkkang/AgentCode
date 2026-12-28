@@ -111,7 +111,10 @@ final class HeadlessRunner {
         new DenyingPermissionPrompt(report),
         session.mode,
         new DenyingCommandApprovalPrompt(report),
-        session.networkGrants);
+        session.networkGrants).withHeadless(true);
+    // 无头改前询问仍失败关闭；无头本轮允许编辑可与交互一致，沙箱能关住的命令直接跑。
+    permissions = permissions.withAllowSandboxAutoApprove(
+        session.mode.current() == AgentMode.EDIT_TURN);
     session.permissions = permissions;
     session.mode.bindPermissions(permissions);
 

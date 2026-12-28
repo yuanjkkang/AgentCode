@@ -26,6 +26,11 @@ public class McpBackedTool implements ToolDefinition {
     return "MCP " + server.name() + "/" + tool.name() + ": " + tool.description();
   }
 
+  /** 动态工具是否声明只读。评估轮只放行该标记为真的 MCP 调用。 */
+  public boolean readOnly() {
+    return tool.readOnly();
+  }
+
   @Override
   public JsonNode inputSchema() {
     return tool.inputSchema() == null || tool.inputSchema().isMissingNode()

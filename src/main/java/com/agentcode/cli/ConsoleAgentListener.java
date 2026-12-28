@@ -57,6 +57,12 @@ final class ConsoleAgentListener implements AgentLoopListener {
   }
 
   @Override
+  public void onTurnActivity(String phase, String detail, int toolCalls, long elapsedMillis) {
+    System.out.println("[activity] " + (elapsedMillis / 1000) + "s tools=" + toolCalls
+        + " " + activityLabel(phase, detail));
+  }
+
+  @Override
   public void onToolStart(String toolName, com.fasterxml.jackson.databind.JsonNode input) {
     System.out.println("[tool] " + toolName + " started");
   }
@@ -70,6 +76,12 @@ final class ConsoleAgentListener implements AgentLoopListener {
       System.out.println(output);
     }
     lastCommandOutput = "run_command".equals(toolName) && output != null ? output : "";
+  }
+
+  static String activityLabel(String phase, String detail) {
+    if ("running_tool".equals(phase)) return "正在执行 " + (detail == null ? "" : detail);
+    if ("compacting".equals(phase)) return "正在压缩上下文";
+    return "正在等待模型";
   }
 
   @Override
