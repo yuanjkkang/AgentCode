@@ -52,8 +52,35 @@ public class SessionStore {
     AgentMode stored = mode == null ? AgentMode.ASK : mode;
     SessionEvent event = new SessionEvent("agent_mode", null, UUID.randomUUID().toString(), Instant.now().toString(),
         sessionId, cwd.toString(), null, null, null, null, null, null, null, null, null, null,
-        stored.name(), previousMode == null ? null : previousMode.name());
+        stored.name(), previousMode == null ? null : previousMode.name(), null);
     appendAtomically(file, MAPPER.writeValueAsString(event) + "\n");
+  }
+
+  /** 追加完整交付快照。损坏或缺失时恢复方按日常路径处理。 */
+  public void appendDeliveryState(String sessionId, String snapshotJson) throws Exception {
+    Path file = sessionFile(sessionId);
+    Files.createDirectories(file.getParent());
+    SessionEvent event = new SessionEvent("delivery_state", null, UUID.randomUUID().toString(),
+        Instant.now().toString(), sessionId, cwd.toString(), null, null, null, null,
+        null, null, null, null, null, null, null, null, snapshotJson);
+    appendAtomically(file, MAPPER.writeValueAsString(event) + "\n");
+  }
+
+  public String loadDeliveryState(String sessionId) throws Exception {
+    Path file = sessionFile(sessionId);
+    if (!Files.exists(file)) return null;
+    String latest = null;
+    for (String line : Files.readAllLines(file)) {
+      if (line.isBlank()) continue;
+      try {
+        SessionEvent event = MAPPER.readValue(line, SessionEvent.class);
+        if (!"delivery_state".equals(event.type())) continue;
+        latest = event.deliveryState();
+      } catch (Exception ignored) {
+        // 损坏的交付事件不能阻断会话恢复。
+      }
+    }
+    return latest;
   }
 
   public ModeSnapshot loadMode(String sessionId) throws Exception {
@@ -171,7 +198,13 @@ public class SessionStore {
     AgentMode childMode = parentMode.mode() == AgentMode.EDIT_TURN ? AgentMode.ASK : parentMode.mode();
     lines.add(MAPPER.writeValueAsString(new SessionEvent("agent_mode", null, UUID.randomUUID().toString(),
         Instant.now().toString(), childSessionId, cwd.toString(), null, null, null, null,
-        null, null, null, null, null, null, childMode.name(), parentMode.previousMode().name())));
+        null, null, null, null, null, null, childMode.name(), parentMode.previousMode().name(), null)));
+    String parentDelivery = loadDeliveryState(parentSessionId);
+    if (parentDelivery != null && !parentDelivery.isBlank()) {
+      lines.add(MAPPER.writeValueAsString(new SessionEvent("delivery_state", null,
+          UUID.randomUUID().toString(), Instant.now().toString(), childSessionId, cwd.toString(),
+          null, null, null, null, null, null, null, null, null, null, null, null, parentDelivery)));
+    }
     appendAtomically(file, String.join("\n", lines) + "\n");
   }
 
@@ -538,19 +571,20 @@ public class SessionStore {
       String gitBranch,
       String baseCommit,
       String agentMode,
-      String previousMode
+      String previousMode,
+      String deliveryState
   ) {
     public SessionEvent(String type, ChatMessage message, String uuid, String timestamp, String sessionId,
         String cwd, String title, String compactTrigger, Integer preTokens, Integer postTokens) {
       this(type, message, uuid, timestamp, sessionId, cwd, title, compactTrigger, preTokens,
-          postTokens, null, null, null, null, null, null, null, null);
+          postTokens, null, null, null, null, null, null, null, null, null);
     }
 
     public SessionEvent(String type, ChatMessage message, String uuid, String timestamp, String sessionId,
         String cwd, String title, String compactTrigger, Integer preTokens, Integer postTokens,
         String parentSessionId, Integer forkBoundary, String branchTitle) {
       this(type, message, uuid, timestamp, sessionId, cwd, title, compactTrigger, preTokens,
-          postTokens, parentSessionId, forkBoundary, branchTitle, null, null, null, null, null);
+          postTokens, parentSessionId, forkBoundary, branchTitle, null, null, null, null, null, null);
     }
 
     public SessionEvent(String type, ChatMessage message, String uuid, String timestamp, String sessionId,
@@ -559,7 +593,16 @@ public class SessionStore {
         String gitBranch, String baseCommit) {
       this(type, message, uuid, timestamp, sessionId, cwd, title, compactTrigger, preTokens,
           postTokens, parentSessionId, forkBoundary, branchTitle, worktreePath, gitBranch, baseCommit,
-          null, null);
+          null, null, null);
+    }
+
+    public SessionEvent(String type, ChatMessage message, String uuid, String timestamp, String sessionId,
+        String cwd, String title, String compactTrigger, Integer preTokens, Integer postTokens,
+        String parentSessionId, Integer forkBoundary, String branchTitle, String worktreePath,
+        String gitBranch, String baseCommit, String agentMode, String previousMode) {
+      this(type, message, uuid, timestamp, sessionId, cwd, title, compactTrigger, preTokens,
+          postTokens, parentSessionId, forkBoundary, branchTitle, worktreePath, gitBranch, baseCommit,
+          agentMode, previousMode, null);
     }
   }
 

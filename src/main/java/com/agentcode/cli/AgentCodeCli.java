@@ -231,12 +231,16 @@ public class AgentCodeCli implements Callable<Integer> {
     session.checkpointService = runtime.checkpointService();
     session.repoMapService = runtime.repoMapService();
     session.mcpCatalog = runtime.mcpCatalog();
+    session.roleModels = runtime.roleModels();
+    session.projectMapService = runtime.projectMapService();
+    session.restoreDelivery();
     System.out.println("AgentCode (" + com.agentcode.config.ModelDisplay.modelName(session.config, mock)
         + "). Type /help, /tools, /status, or /exit.");
     try (CliInput cliInput = CliInputs.open()) {
       session.permissionPrompt = new CliPermissionPrompt(cliInput.terminal());
       session.fileReviewPrompt = new ConsoleFileReviewPrompt(cliInput.terminal());
       session.planConfirmPrompt = new ConsolePlanConfirmPrompt(cliInput.terminal());
+      session.deliveryConfirmPrompt = new ConsoleDeliveryConfirmPrompt(cliInput.terminal());
       session.secretReadPrompt = new ConsoleSecretReadPrompt(cliInput.terminal());
       session.commandApprovalPrompt = new ConsoleCommandApprovalPrompt(cliInput.terminal());
       session.turnReviewPrompt = new ConsoleTurnReviewPrompt(cliInput.terminal());
@@ -254,7 +258,7 @@ public class AgentCodeCli implements Callable<Integer> {
         if (session.strategy != null && !session.strategy.noticeForIdle().isBlank()) {
           System.out.println(session.strategy.noticeForIdle().display());
         }
-        String line = cliInput.readLine("[" + session.mode.current().label() + "] > ");
+        String line = cliInput.readLine(cliPrompt(session));
         if (line == null) break;
         String input = line.trim();
         if (input.isBlank()) continue;
@@ -337,6 +341,17 @@ public class AgentCodeCli implements Callable<Integer> {
           .reduce((first, second) -> second)
           .ifPresent(message -> System.out.println(message.content()));
     }
+  }
+
+  private static String cliPrompt(CliSession session) {
+    String mode = session.mode.current().label();
+    if (session.delivery == null) return "[" + mode + "] > ";
+    var snapshot = session.delivery.snapshot();
+    if (!snapshot.active() && !snapshot.awaitingPathChoice()) return "[" + mode + "] > ";
+    String stage = snapshot.awaitingPathChoice() ? "询问路径" : snapshot.stage().label();
+    String task = snapshot.taskShortName() == null || snapshot.taskShortName().isBlank()
+        ? "交付" : snapshot.taskShortName();
+    return "[" + mode + "|" + task + "/" + stage + "] > ";
   }
 
   private static boolean isBlank(String value) {

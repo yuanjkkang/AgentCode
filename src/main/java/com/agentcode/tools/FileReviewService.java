@@ -37,6 +37,8 @@ final class FileReviewService {
       }
       return ToolResult.error(denial + context.permissions().formatLastDenialFeedback());
     }
+    String deliveryDenial = com.agentcode.delivery.DeliveryWritePolicy.denyWrite(context, file, after);
+    if (deliveryDenial != null) return ToolResult.error(deliveryDenial);
 
     String diff = unifiedDiff(file, before, after);
 

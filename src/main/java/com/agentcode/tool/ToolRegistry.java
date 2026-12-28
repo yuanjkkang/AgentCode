@@ -49,6 +49,8 @@ public class ToolRegistry {
       return ToolResult.error(ToolAccessPolicy.denialMessage(
           mode, intent, toolName, describeDeniedAction(toolName)));
     }
+    String deliveryDenial = com.agentcode.delivery.DeliveryWritePolicy.denyTool(context, toolName, false);
+    if (deliveryDenial != null) return ToolResult.error(deliveryDenial);
     try {
       return tool.run(input, context);
     } catch (Exception error) {

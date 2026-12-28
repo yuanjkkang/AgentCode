@@ -1,5 +1,6 @@
 package com.agentcode.config;
 
+import com.agentcode.model.RoleModelSettings;
 import java.nio.file.Path;
 
 public record RuntimeConfig(
@@ -12,13 +13,32 @@ public record RuntimeConfig(
     int contextWindow,
     boolean stripThinking,
     ModelProtocol protocol,
-    boolean openaiSupportsImages
+    boolean openaiSupportsImages,
+    RoleModelSettings roles
 ) {
   public static final RuntimeConfig DEFAULTS = new RuntimeConfig(
       "mock", "", "", 16384, 4, 600, 200_000, false, ModelProtocol.ANTHROPIC, false);
 
   public RuntimeConfig {
     if (protocol == null) protocol = ModelProtocol.ANTHROPIC;
+    if (roles == null) roles = RoleModelSettings.NONE;
+  }
+
+  /** 兼容旧的 10 字段构造。未写角色时全部回退会话模型。 */
+  public RuntimeConfig(
+      String model,
+      String baseUrl,
+      String authToken,
+      int maxOutputTokens,
+      int maxRetries,
+      int modelTimeoutSeconds,
+      int contextWindow,
+      boolean stripThinking,
+      ModelProtocol protocol,
+      boolean openaiSupportsImages
+  ) {
+    this(model, baseUrl, authToken, maxOutputTokens, maxRetries, modelTimeoutSeconds, contextWindow,
+        stripThinking, protocol, openaiSupportsImages, RoleModelSettings.NONE);
   }
 
   /** 兼容旧的 8 字段构造。未写协议时保持 Anthropic 兼容。 */
@@ -38,52 +58,58 @@ public record RuntimeConfig(
 
   public RuntimeConfig withModel(String model) {
     return model == null || model.isBlank() ? this : copy(model, baseUrl, authToken, maxOutputTokens,
-        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages);
+        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages, roles);
   }
 
   public RuntimeConfig withBaseUrl(String baseUrl) {
     return baseUrl == null || baseUrl.isBlank() ? this : copy(model, baseUrl, authToken, maxOutputTokens,
-        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages);
+        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages, roles);
   }
 
   public RuntimeConfig withAuthToken(String authToken) {
     return authToken == null || authToken.isBlank() ? this : copy(model, baseUrl, authToken, maxOutputTokens,
-        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages);
+        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages, roles);
   }
 
   public RuntimeConfig withMaxOutputTokens(int maxOutputTokens) {
     return maxOutputTokens <= 0 ? this : copy(model, baseUrl, authToken, maxOutputTokens,
-        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages);
+        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages, roles);
   }
 
   public RuntimeConfig withMaxRetries(int maxRetries) {
     return maxRetries < 0 ? this : copy(model, baseUrl, authToken, maxOutputTokens,
-        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages);
+        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages, roles);
   }
 
   public RuntimeConfig withModelTimeoutSeconds(int modelTimeoutSeconds) {
     return modelTimeoutSeconds <= 0 ? this : copy(model, baseUrl, authToken, maxOutputTokens,
-        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages);
+        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages, roles);
   }
 
   public RuntimeConfig withContextWindow(int contextWindow) {
     return contextWindow <= 0 ? this : copy(model, baseUrl, authToken, maxOutputTokens,
-        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages);
+        maxRetries, modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages, roles);
   }
 
   public RuntimeConfig withStripThinking(boolean stripThinking) {
     return copy(model, baseUrl, authToken, maxOutputTokens, maxRetries, modelTimeoutSeconds,
-        contextWindow, stripThinking, protocol, openaiSupportsImages);
+        contextWindow, stripThinking, protocol, openaiSupportsImages, roles);
   }
 
   public RuntimeConfig withProtocol(ModelProtocol protocol) {
     return protocol == null ? this : copy(model, baseUrl, authToken, maxOutputTokens, maxRetries,
-        modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages);
+        modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages, roles);
   }
 
   public RuntimeConfig withOpenaiSupportsImages(boolean openaiSupportsImages) {
     return copy(model, baseUrl, authToken, maxOutputTokens, maxRetries, modelTimeoutSeconds,
-        contextWindow, stripThinking, protocol, openaiSupportsImages);
+        contextWindow, stripThinking, protocol, openaiSupportsImages, roles);
+  }
+
+  public RuntimeConfig withRoles(RoleModelSettings roles) {
+    return copy(model, baseUrl, authToken, maxOutputTokens, maxRetries, modelTimeoutSeconds,
+        contextWindow, stripThinking, protocol, openaiSupportsImages,
+        roles == null ? RoleModelSettings.NONE : roles);
   }
 
   /** 用另一份配置覆盖当前配置：{@code overlay} 中非空且非默认的字段优先。 */
@@ -99,7 +125,8 @@ public record RuntimeConfig(
         .withContextWindow(overlay.contextWindow)
         .withStripThinking(overlay.stripThinking)
         .withProtocol(overlay.protocol)
-        .withOpenaiSupportsImages(overlay.openaiSupportsImages);
+        .withOpenaiSupportsImages(overlay.openaiSupportsImages)
+        .withRoles(this.roles.merge(overlay.roles));
   }
 
   public static Path homeDir() {
@@ -129,9 +156,10 @@ public record RuntimeConfig(
       int contextWindow,
       boolean stripThinking,
       ModelProtocol protocol,
-      boolean openaiSupportsImages
+      boolean openaiSupportsImages,
+      RoleModelSettings roles
   ) {
     return new RuntimeConfig(model, baseUrl, authToken, maxOutputTokens, maxRetries, modelTimeoutSeconds,
-        contextWindow, stripThinking, protocol, openaiSupportsImages);
+        contextWindow, stripThinking, protocol, openaiSupportsImages, roles);
   }
 }

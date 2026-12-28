@@ -78,6 +78,9 @@ public final class ToolAccessPolicy {
     if (mode != null && !allowsByMode(mode, toolName) && !("present_plan".equals(toolName) && mode == AgentMode.PLAN)) {
       return false;
     }
+    if ("present_delivery_doc".equals(toolName) || "record_delivery_review".equals(toolName)) {
+      return false;
+    }
     if (ANSWER_TOOLS.contains(toolName)) return true;
     return mode == AgentMode.PLAN && "present_plan".equals(toolName);
   }
@@ -115,6 +118,7 @@ public final class ToolAccessPolicy {
   private static boolean allowsByMode(AgentMode mode, String toolName) {
     if (mode == null || toolName == null) return true;
     if (mode != AgentMode.PLAN && mode != AgentMode.READONLY) return true;
+    if ("present_delivery_doc".equals(toolName) || "record_delivery_review".equals(toolName)) return false;
     if (READ_TOOLS.contains(toolName)) return true;
     return mode == AgentMode.PLAN && "present_plan".equals(toolName);
   }

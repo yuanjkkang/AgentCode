@@ -66,6 +66,7 @@ public final class SystemPromptAssembler {
       }
     }
     prompt = appendStrategy(prompt, strategy);
+    prompt = appendEvidence(prompt);
     List<InjectedBullet> bullets = new ArrayList<>();
     for (MemoryEntry bullet : loaded.injectedBullets()) {
       if (bullet == null || bullet.bulletId() == null || bullet.bulletId().isBlank()) continue;
@@ -123,6 +124,22 @@ public final class SystemPromptAssembler {
     if (endAt >= 0) {
       return prompt.substring(0, endAt) + block + prompt.substring(endAt);
     }
+    return prompt + "\n\n<system-reminder>" + block + reminderEnd;
+  }
+
+  /** 仓库判断、设计判断和验收结论必须带依据。单纯执行日常操作时先给结果。 */
+  static String appendEvidence(String prompt) {
+    if (prompt == null) prompt = "";
+    if (prompt.contains("## Evidence answers")) return prompt;
+    String block = """
+        
+        ## Evidence answers
+        涉及仓库判断、设计判断或验收结论时，回答包含结论、依据、未知、下一步。依据至少给出路径。没读到的地方写未知。
+        用户已经明确要求做一件日常操作，且本轮只是执行并回报结果时，先给结果；若结果依赖仓库判断，再补依据。
+        """;
+    String reminderEnd = "</system-reminder>";
+    int endAt = prompt.lastIndexOf(reminderEnd);
+    if (endAt >= 0) return prompt.substring(0, endAt) + block + prompt.substring(endAt);
     return prompt + "\n\n<system-reminder>" + block + reminderEnd;
   }
 }

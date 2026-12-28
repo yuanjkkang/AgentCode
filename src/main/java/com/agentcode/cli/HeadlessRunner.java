@@ -106,6 +106,7 @@ final class HeadlessRunner {
         ? new AcceptingHeadlessFileReviewPrompt(report)
         : RejectingFileReviewPrompt.INSTANCE;
     HeadlessPlanConfirmPrompt planPrompt = new HeadlessPlanConfirmPrompt(report);
+    HeadlessDeliveryConfirmPrompt deliveryPrompt = new HeadlessDeliveryConfirmPrompt(report);
     PermissionManager permissions = session.permissions.rebind(
         workspace,
         new DenyingPermissionPrompt(report),
@@ -126,6 +127,17 @@ final class HeadlessRunner {
     }
     writeMcpFailures(runtime, workspace, err);
 
+    session.restoreDelivery();
+    // 测试会注入自定义适配器。角色登记表必须跟着这次会话模型走，不能继续用装配时的 Mock。
+    com.agentcode.model.RoleModelRegistry roleModels = runtime.roleModels();
+    if (model != runtime.model()) {
+      roleModels = new com.agentcode.model.RoleModelRegistry(
+          runtime.config(), runtime.tools(), true, model);
+      com.agentcode.tools.ExploreTool.bindModel(
+          runtime.tools(), roleModels.adapterFor(com.agentcode.model.ModelRole.EXPLORE));
+    }
+    session.roleModels = roleModels;
+    session.projectMapService = runtime.projectMapService();
     session.loop = new AgentLoop(
         model,
         runtime.tools(),
@@ -136,7 +148,8 @@ final class HeadlessRunner {
             .withSecretReadPrompt(new DenyingSecretReadPrompt(report))
             .withHeadless(true)
             .withTestRunStore(tests)
-            .withSupportsImages(model.supportsImages()),
+            .withSupportsImages(model.supportsImages())
+            .withDeliveryController(session.delivery),
         maxSteps,
         new HeadlessAgentListener(err),
         runtime.config().contextWindow());
@@ -146,6 +159,10 @@ final class HeadlessRunner {
     com.agentcode.tools.ExploreTool.bindMaxSteps(runtime.tools(), maxSteps);
     session.loop.setCheckpointService(runtime.checkpointService());
     session.loop.setPlanConfirmPrompt(planPrompt);
+    session.loop.setDeliveryController(session.delivery);
+    session.loop.setDeliveryConfirmPrompt(deliveryPrompt);
+    session.loop.setRoleModelRegistry(roleModels);
+    session.loop.setProjectMapService(runtime.projectMapService());
     session.loop.setPromptAssembler(runtime.promptAssembler());
     session.loop.setRepoMapService(runtime.repoMapService());
     session.loop.setSessionMcpCatalog(runtime.mcpCatalog());

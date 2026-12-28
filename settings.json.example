@@ -8,5 +8,11 @@
   "contextWindow": 200000,
   "stripThinking": true,
   "protocol": "anthropic",
-  "openaiSupportsImages": false
+  "openaiSupportsImages": false,
+  "roles": {
+    "explore": { "model": "your-explore-model" },
+    "design": { "model": "your-design-model" },
+    "implement": { "model": "your-implement-model" },
+    "review": { "model": "your-review-model" }
+  }
 }

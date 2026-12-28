@@ -128,6 +128,9 @@ public class TuiApp {
     private final SystemPromptAssembler promptAssembler;
     private final RepoMapService repoMapService;
     private final SessionMcpCatalog mcpCatalog;
+    private com.agentcode.delivery.DeliveryController delivery;
+    private com.agentcode.model.RoleModelRegistry roleModels;
+    private com.agentcode.context.ProjectMapService projectMapService;
 
     private Terminal terminal;
     private Writer writer;
@@ -219,6 +222,7 @@ public class TuiApp {
     volatile PendingApproval pendingApproval;
     volatile PendingReview pendingReview;
     volatile PendingPlanConfirm pendingPlanConfirm;
+    volatile PendingDeliveryConfirm pendingDeliveryConfirm;
     volatile PendingSecretRead pendingSecretRead;
     volatile PendingCommandApproval pendingCommandApproval;
     /**
@@ -322,6 +326,10 @@ public class TuiApp {
      * 工作线程正在等待的计划确认。
      */
     record PendingPlanConfirm(PlanConfirmRequest request, CompletableFuture<PlanConfirmDecision> future) {
+    }
+
+    record PendingDeliveryConfirm(com.agentcode.delivery.DeliveryConfirmRequest request,
+            CompletableFuture<com.agentcode.delivery.DeliveryConfirmDecision> future) {
     }
 
     /**
@@ -496,6 +504,21 @@ public class TuiApp {
         return pendingPlanConfirm;
     }
 
+    PendingDeliveryConfirm pendingDeliveryConfirm() {
+        return pendingDeliveryConfirm;
+    }
+
+    com.agentcode.delivery.DeliveryController delivery() {
+        return delivery;
+    }
+
+    com.agentcode.model.RoleModelRegistry roleModels() {
+        if (roleModels == null) {
+            roleModels = new com.agentcode.model.RoleModelRegistry(config, tools, mockFlag, model);
+        }
+        return roleModels;
+    }
+
     PendingSecretRead pendingSecretRead() {
         return pendingSecretRead;
     }
@@ -524,7 +547,8 @@ public class TuiApp {
                 .withPathRuleService(PathRuleService.defaultFor(cwd))
                 .withSecretReadPrompt(new TuiSecretReadPrompt(this))
                 .withTestRunStore(testRunStore)
-                .withSupportsImages(model.supportsImages());
+                .withSupportsImages(model.supportsImages())
+                .withDeliveryController(ensureDelivery());
     }
 
     SessionPickerState sessionPicker() {
@@ -712,6 +736,7 @@ public class TuiApp {
             configureExecutionWorkspace(projectCwd);
             sessions = new SessionStore(projectCwd);
             sessionId = UUID.randomUUID().toString().substring(0, 8);
+            restoreDelivery();
             bindStrategyForCurrentSession();
             // 系统提示算作已保存的第一条，后续只追加用户和助手消息。
             savedCount = 1;
@@ -921,6 +946,11 @@ public class TuiApp {
             // 工作线程正卡在计划确认上。
             if (pendingPlanConfirm != null) {
                 handlePlanConfirmKey(c);
+                continue;
+            }
+
+            if (pendingDeliveryConfirm != null) {
+                handleDeliveryConfirmKey(c);
                 continue;
             }
 
@@ -1374,6 +1404,7 @@ public class TuiApp {
         denyPendingApproval();
         denyPendingReview();
         denyPendingPlanConfirm();
+        denyPendingDeliveryConfirm();
         denyPendingSecretRead();
         denyPendingCommandApproval();
         streamingAssistantEntryId = null;
@@ -1599,6 +1630,62 @@ public class TuiApp {
         render();
     }
 
+    private void denyPendingDeliveryConfirm() {
+        var pending = pendingDeliveryConfirm;
+        if (pending == null) return;
+        pendingDeliveryConfirm = null;
+        pending.future().complete(new com.agentcode.delivery.DeliveryConfirmDecision(
+                com.agentcode.delivery.DeliveryConfirmChoice.STOP));
+    }
+
+    com.agentcode.delivery.DeliveryConfirmDecision askDeliveryConfirm(
+            com.agentcode.delivery.DeliveryConfirmRequest request) {
+        var future = new CompletableFuture<com.agentcode.delivery.DeliveryConfirmDecision>();
+        pendingDeliveryConfirm = new PendingDeliveryConfirm(request, future);
+        render();
+        try {
+            return future.get(PERMISSION_TIMEOUT_SECS, TimeUnit.SECONDS);
+        } catch (Exception e) {
+            return new com.agentcode.delivery.DeliveryConfirmDecision(
+                    com.agentcode.delivery.DeliveryConfirmChoice.STOP);
+        } finally {
+            pendingDeliveryConfirm = null;
+        }
+    }
+
+    private void handleDeliveryConfirmKey(int c) {
+        var pending = pendingDeliveryConfirm;
+        if (pending == null) return;
+        String kind = pending.request() == null ? "document" : pending.request().kind();
+        com.agentcode.delivery.DeliveryConfirmChoice choice = switch (c) {
+            case '1' -> switch (kind) {
+                case "path" -> com.agentcode.delivery.DeliveryConfirmChoice.ENTER;
+                case "resume" -> com.agentcode.delivery.DeliveryConfirmChoice.RESUME;
+                case "baseline" -> com.agentcode.delivery.DeliveryConfirmChoice.CONFIRM_BASELINE;
+                case "accept" -> com.agentcode.delivery.DeliveryConfirmChoice.CLOSE;
+                default -> com.agentcode.delivery.DeliveryConfirmChoice.CONFIRM;
+            };
+            case '2' -> switch (kind) {
+                case "path" -> com.agentcode.delivery.DeliveryConfirmChoice.DAILY;
+                case "resume" -> com.agentcode.delivery.DeliveryConfirmChoice.NEW_TASK;
+                case "accept" -> com.agentcode.delivery.DeliveryConfirmChoice.REVISE;
+                case "baseline" -> com.agentcode.delivery.DeliveryConfirmChoice.STOP;
+                default -> com.agentcode.delivery.DeliveryConfirmChoice.REVISE;
+            };
+            case '3', '4', 0x1B, 0x0D, 0x0A -> com.agentcode.delivery.DeliveryConfirmChoice.STOP;
+            case 0x03 -> {
+                cancelAgent();
+                yield null;
+            }
+            default -> null;
+        };
+        if (c == 0x03) return;
+        if (choice == null) return;
+        pendingDeliveryConfirm = null;
+        pending.future().complete(new com.agentcode.delivery.DeliveryConfirmDecision(choice));
+        render();
+    }
+
     /**
      * 在工作线程阻塞等待 Diff 审查。超时按拒绝写入处理。
      */
@@ -1743,7 +1830,8 @@ public class TuiApp {
 
     private void rebuildAdapterAndLoop() {
         model = ModelAdapterFactory.create(config, tools, mockFlag);
-        com.agentcode.tools.ExploreTool.bindModel(tools, model);
+        roleModels = new com.agentcode.model.RoleModelRegistry(config, tools, mockFlag, model);
+        com.agentcode.tools.ExploreTool.bindModel(tools, roleModels.adapterFor(com.agentcode.model.ModelRole.EXPLORE));
         loop = newAgentLoop();
     }
 
@@ -1854,6 +1942,8 @@ public class TuiApp {
         networkGrants = new SessionNetworkGrants();
         configureExecutionWorkspace(projectCwd);
         sessionId = UUID.randomUUID().toString().substring(0, 8);
+        delivery = new com.agentcode.delivery.DeliveryController(cwd);
+        restoreDelivery();
         bindStrategyForCurrentSession();
         messages.clear();
         messages.add(new ChatMessage.SystemMessage(systemPrompt()));
@@ -1901,6 +1991,7 @@ public class TuiApp {
             } catch (Exception ignored) {
             }
             persistMode();
+            persistDelivery();
             sessions.createFork(newId, sessionId, messages.size(),
                     forkName == null ? "(untitled)_fork" : forkName, messages, 1);
             savedCount = messages.size();
@@ -1966,6 +2057,7 @@ public class TuiApp {
                 messages.addAll(loaded);
                 savedCount = messages.size();
                 restoreMode();
+                restoreDelivery();
                 clearEntries();
                 transcriptScrollOffset = 0;
                 transcriptAutoScroll = true;
@@ -2614,6 +2706,7 @@ public class TuiApp {
                 messages.addAll(loaded);
                 savedCount = messages.size();
                 restoreMode();
+                restoreDelivery();
                 clearEntries();
                 transcriptScrollOffset = 0;
                 transcriptAutoScroll = true;
@@ -2715,6 +2808,28 @@ public class TuiApp {
         } catch (Exception ignored) {
             // 模式保存失败不能打断当前交互。
         }
+        persistDelivery();
+    }
+
+    private void persistDelivery() {
+        if (sessions == null || sessionId == null || delivery == null) return;
+        try {
+            String json = com.agentcode.delivery.DeliveryStateCodec.toJson(delivery.snapshot());
+            if (!json.isBlank()) sessions.appendDeliveryState(sessionId, json);
+        } catch (Exception ignored) {
+            // 交付状态保存失败不能打断当前交互。
+        }
+    }
+
+    private com.agentcode.delivery.DeliveryController ensureDelivery() {
+        if (delivery == null) delivery = new com.agentcode.delivery.DeliveryController(cwd);
+        return delivery;
+    }
+
+    private void restoreDelivery() {
+        ensureDelivery();
+        com.agentcode.delivery.DeliverySessionBinding.restore(delivery, sessions, sessionId);
+        com.agentcode.delivery.DeliverySessionBinding.persist(delivery, sessions, sessionId);
     }
 
     /**
@@ -2741,6 +2856,13 @@ public class TuiApp {
         com.agentcode.tools.ExploreTool.bindMaxSteps(tools, maxSteps);
         created.setCheckpointService(checkpointService);
         created.setPlanConfirmPrompt(new TuiPlanConfirmPrompt(this));
+        created.setDeliveryController(ensureDelivery());
+        created.setDeliveryConfirmPrompt(new TuiDeliveryConfirmPrompt(this));
+        created.setRoleModelRegistry(roleModels());
+        if (projectMapService == null) {
+            projectMapService = new com.agentcode.context.ProjectMapService(repoMapService);
+        }
+        created.setProjectMapService(projectMapService);
         created.setPromptAssembler(promptAssembler);
         created.setRepoMapService(repoMapService);
         created.setSessionMcpCatalog(mcpCatalog);
@@ -2773,6 +2895,7 @@ public class TuiApp {
                 messages.addAll(loaded);
                 savedCount = messages.size();
                 restoreMode();
+                restoreDelivery();
                 clearEntries();
                 transcriptScrollOffset = 0;
                 transcriptAutoScroll = true;

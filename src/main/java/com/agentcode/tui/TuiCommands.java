@@ -44,6 +44,9 @@ final class TuiCommands {
     if (text.equals("/skills")) { app.addEntry(assistant(app.nextEntryId(), skillsText(app))); return true; }
     if (text.equals("/sessions")) { app.addEntry(assistant(app.nextEntryId(), sessionsText(app))); return true; }
     if (text.equals("/status")) { app.addEntry(assistant(app.nextEntryId(), statusText(app))); return true; }
+    if (text.equals("/roles")) { app.addEntry(assistant(app.nextEntryId(), app.roleModels().rolesSummary())); return true; }
+    if (text.equals("/deliver")) { app.addEntry(assistant(app.nextEntryId(), "请给出本次交付目标。用法：/deliver <目标>")); return true; }
+    if (text.equals("/deliver stop") || text.startsWith("/deliver ")) { return false; }
     if (text.equals("/worktrees")) { app.addEntry(assistant(app.nextEntryId(), worktreesText(app))); return true; }
     if (text.startsWith("/mcp")) { handleMcp(text, app); return true; }
     if (text.equals("/model")) { app.addEntry(assistant(app.nextEntryId(), app.modelName())); return true; }
@@ -121,7 +124,17 @@ final class TuiCommands {
         + "\ntools=" + app.toolCount()
         + "\nskills=" + (app.skillCount() >= 0 ? app.skillCount() : "?")
         + "\nmcp=" + (app.mcpToolCount() >= 0 ? app.mcpToolCount() : "?")
-        + "\nctx=" + (stats != null ? stats.estimatedTokens() + " est tokens, level=" + stats.warningLevel() : "?");
+        + "\nctx=" + (stats != null ? stats.estimatedTokens() + " est tokens, level=" + stats.warningLevel() : "?")
+        + deliveryStatus(app);
+  }
+
+  private static String deliveryStatus(TuiApp app) {
+    var delivery = app.delivery();
+    if (delivery == null) return "";
+    var snapshot = delivery.snapshot();
+    if (!snapshot.active() && !snapshot.awaitingPathChoice()) return "";
+    return "\ndelivery=" + snapshot.taskShortName() + "/" + snapshot.stage().label()
+        + "/" + snapshot.docStatus().label();
   }
 
   private static String worktreesText(TuiApp app) {

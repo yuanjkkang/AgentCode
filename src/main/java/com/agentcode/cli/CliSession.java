@@ -50,6 +50,10 @@ final class CliSession {
   CliPermissionPrompt permissionPrompt;
   ConsoleFileReviewPrompt fileReviewPrompt;
   ConsolePlanConfirmPrompt planConfirmPrompt;
+  ConsoleDeliveryConfirmPrompt deliveryConfirmPrompt;
+  com.agentcode.delivery.DeliveryController delivery;
+  com.agentcode.model.RoleModelRegistry roleModels;
+  com.agentcode.context.ProjectMapService projectMapService;
   ConsoleSecretReadPrompt secretReadPrompt;
   ConsoleCommandApprovalPrompt commandApprovalPrompt;
   ConsoleTurnReviewPrompt turnReviewPrompt;
@@ -95,6 +99,7 @@ final class CliSession {
     this.savedCount = 1;
     this.pendingUnsavedBeforeTurn = 0;
     this.messages = new ArrayList<>();
+    this.delivery = new com.agentcode.delivery.DeliveryController(projectCwd);
     bindStrategyForCurrentSession();
     this.messages.add(new ChatMessage.SystemMessage(promptFor(projectCwd)));
   }
@@ -165,6 +170,7 @@ final class CliSession {
       }
       sessions.createFork(sessionId, source, messages.size(), source + "_fork", messages, 1);
       restoreMode();
+      restoreDelivery();
       resetNetworkGrants();
       startFreshStrategy();
       rewriteSystemPrompt();
@@ -192,6 +198,7 @@ final class CliSession {
     sessionId = target;
     messages.addAll(loaded);
     restoreMode();
+    restoreDelivery();
     resetNetworkGrants();
     bindStrategyForCurrentSession();
     rewriteSystemPrompt();
@@ -219,6 +226,12 @@ final class CliSession {
     } catch (Exception error) {
       warn("Warning: could not save session mode: " + error.getMessage());
     }
+  }
+
+  void restoreDelivery() {
+    if (delivery == null) delivery = new com.agentcode.delivery.DeliveryController(workspace);
+    com.agentcode.delivery.DeliverySessionBinding.restore(delivery, sessions, sessionId);
+    com.agentcode.delivery.DeliverySessionBinding.persist(delivery, sessions, sessionId);
   }
 
   Path bindWorkspaceIfNeeded() {
@@ -336,7 +349,9 @@ final class CliSession {
   void rebuildRuntime() {
     if (config == null || tools == null) return;
     model = ModelAdapterFactory.create(config, tools, mockFlag);
-    com.agentcode.tools.ExploreTool.bindModel(tools, model);
+    roleModels = new com.agentcode.model.RoleModelRegistry(config, tools, mockFlag, model);
+    com.agentcode.tools.ExploreTool.bindModel(tools, roleModels.adapterFor(com.agentcode.model.ModelRole.EXPLORE));
+    if (delivery == null) restoreDelivery();
     if (maxSteps <= 0) return;
     TestRunStore tests = testRunStore == null ? new TestRunStore() : testRunStore;
     testRunStore = tests;
@@ -347,7 +362,8 @@ final class CliSession {
             .withPathRuleService(PathRuleService.defaultFor(workspace))
             .withSecretReadPrompt(secretReadPrompt)
             .withTestRunStore(tests)
-            .withSupportsImages(model.supportsImages()),
+            .withSupportsImages(model.supportsImages())
+            .withDeliveryController(delivery),
         maxSteps,
         new ConsoleAgentListener(this, model, workspace),
         config.contextWindow());
@@ -357,6 +373,10 @@ final class CliSession {
     com.agentcode.tools.ExploreTool.bindMaxSteps(tools, maxSteps);
     if (checkpointService != null) loop.setCheckpointService(checkpointService);
     loop.setPlanConfirmPrompt(planConfirmPrompt);
+    loop.setDeliveryController(delivery);
+    loop.setDeliveryConfirmPrompt(deliveryConfirmPrompt);
+    loop.setRoleModelRegistry(roleModels);
+    loop.setProjectMapService(projectMapService);
     loop.setPromptAssembler(promptAssembler);
     loop.setRepoMapService(repoMapService);
     loop.setSessionMcpCatalog(mcpCatalog);

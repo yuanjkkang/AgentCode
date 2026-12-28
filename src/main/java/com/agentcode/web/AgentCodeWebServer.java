@@ -113,6 +113,9 @@ public final class AgentCodeWebServer implements AutoCloseable {
   private final WebPermissionBroker permissionBroker = new WebPermissionBroker();
   private final WebFileReviewBroker reviewBroker = new WebFileReviewBroker();
   private final WebPlanConfirmBroker planConfirmBroker = new WebPlanConfirmBroker();
+  private final WebDeliveryConfirmBroker deliveryConfirmBroker = new WebDeliveryConfirmBroker();
+  private volatile com.agentcode.model.RoleModelRegistry roleModels;
+  private volatile com.agentcode.context.ProjectMapService projectMapService;
   private final WebSecretReadBroker secretReadBroker = new WebSecretReadBroker();
   private final WebCommandApprovalBroker commandApprovalBroker = new WebCommandApprovalBroker();
   private volatile SessionStore sessions;
@@ -141,6 +144,8 @@ public final class AgentCodeWebServer implements AutoCloseable {
         reviewJson(review)));
     this.planConfirmBroker.onRequest(confirm -> publish("plan_confirm_requested", confirm.sessionId(),
         planConfirmJson(confirm)));
+    this.deliveryConfirmBroker.onRequest(confirm -> publish("delivery_confirm_requested", confirm.sessionId(),
+        deliveryConfirmJson(confirm)));
     this.secretReadBroker.onRequest(read -> publish("secret_read_requested", read.sessionId(),
         secretReadJson(read)));
     this.commandApprovalBroker.onRequest(approval -> publish("command_approval_requested", approval.sessionId(),
@@ -155,6 +160,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
   /** 启动参数 {@code --mock}。界面显示 Mock，保存设置后仍走 Mock 适配器。 */
   public void applyMockFlag(boolean mockFlag) {
     this.mockFlag = mockFlag;
+    this.roleModels = new com.agentcode.model.RoleModelRegistry(this.runtime, this.tools, mockFlag, this.model);
   }
 
   /** 客户端壳模式：最后一个 Web 客户端断开并超过宽限期后退出。 */
@@ -189,6 +195,8 @@ public final class AgentCodeWebServer implements AutoCloseable {
     this.promptAssembler = workspace.promptAssembler();
     this.repoMapService = workspace.repoMapService();
     this.mcpCatalog = workspace.mcpCatalog();
+    this.roleModels = new com.agentcode.model.RoleModelRegistry(this.runtime, this.tools, mockFlag, this.model);
+    this.projectMapService = new com.agentcode.context.ProjectMapService(this.repoMapService);
     this.sessions = new SessionStore(this.cwd);
     this.worktrees = new GitWorktreeService(this.cwd);
   }
@@ -230,6 +238,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
         c.savedCount = c.messages.size();
         c.trace.addAll(loadEvaluationTrace(summary.id()));
         restoreMode(c);
+        restoreDelivery(c);
         applyStartupModeTo(c);
         conversations.putIfAbsent(summary.id(), c);
       }
@@ -275,6 +284,20 @@ public final class AgentCodeWebServer implements AutoCloseable {
           var read = secretReadBroker.resolve(id, body.path("allowed").asBoolean(false));
           publish("secret_read_resolved", read.sessionId(),
               MAPPER.createObjectNode().put("requestId", id).put("allowed", body.path("allowed").asBoolean(false)));
+          json(exchange, MAPPER.createObjectNode().put("ok", true));
+        } catch (IllegalArgumentException missing) {
+          error(exchange, 404, missing.getMessage());
+        }
+        return;
+      }
+      if (path.startsWith("/api/delivery-confirms/") && "POST".equals(exchange.getRequestMethod())) {
+        String id = path.substring("/api/delivery-confirms/".length());
+        JsonNode body = MAPPER.readTree(exchange.getRequestBody());
+        try {
+          var choice = parseDeliveryConfirmChoice(body.path("choice").asText(""));
+          var confirm = deliveryConfirmBroker.resolve(id, choice);
+          publish("delivery_confirm_resolved", confirm.sessionId(),
+              MAPPER.createObjectNode().put("requestId", id).put("choice", choice.name()));
           json(exchange, MAPPER.createObjectNode().put("ok", true));
         } catch (IllegalArgumentException missing) {
           error(exchange, 404, missing.getMessage());
@@ -471,7 +494,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
     bindStrategy(c);
     c.messages.add(new ChatMessage.SystemMessage(systemPrompt(c)));
     applyStartupModeTo(c);
-    conversations.put(id, c); persistMode(c); publish("session_created", id, MAPPER.createObjectNode().put("sessionId", id)); return state().put("active", id);
+    conversations.put(id, c); persistMode(c); restoreDelivery(c); publish("session_created", id, MAPPER.createObjectNode().put("sessionId", id)); return state().put("active", id);
   }
 
   private boolean isBlankRootDraft(Conversation conversation) {
@@ -515,11 +538,13 @@ public final class AgentCodeWebServer implements AutoCloseable {
         positive(body, "contextWindow", current.contextWindow()),
         body.has("stripThinking") ? body.path("stripThinking").asBoolean() : current.stripThinking(),
         protocol,
-        body.has("openaiSupportsImages") ? body.path("openaiSupportsImages").asBoolean() : current.openaiSupportsImages());
+        body.has("openaiSupportsImages") ? body.path("openaiSupportsImages").asBoolean() : current.openaiSupportsImages(),
+        current.roles());
     ConfigLoader.writeUserSettings(updated);
     runtime = updated;
     model = ModelAdapterFactory.create(updated, tools, mockFlag);
-    com.agentcode.tools.ExploreTool.bindModel(tools, model);
+    roleModels = new com.agentcode.model.RoleModelRegistry(updated, tools, mockFlag, model);
+    com.agentcode.tools.ExploreTool.bindModel(tools, roleModels.adapterFor(com.agentcode.model.ModelRole.EXPLORE));
     return settings().put("saved", true);
   }
 
@@ -576,10 +601,12 @@ public final class AgentCodeWebServer implements AutoCloseable {
     // 提示词在加载时重建，这里故意跳过。
     try {
       persistMode(parent);
+      persistDelivery(parent);
       sessions.createFork(id, parentId, child.forkBoundary, child.title, child.messages, 1,
           child.worktreePath == null ? null : child.worktreePath.toString(), child.gitBranch,
           child.baseCommit);
       restoreMode(child);
+      restoreDelivery(child);
     } catch (Exception error) {
       if (createdWorktree != null) worktrees.rollbackCreated(createdWorktree);
       throw error;
@@ -647,13 +674,18 @@ public final class AgentCodeWebServer implements AutoCloseable {
             .withPathRuleService(PathRuleService.defaultFor(c.executionCwd))
             .withSecretReadPrompt(secretReadBroker.promptFor(id))
             .withTestRunStore(c.testRunStore)
-            .withSupportsImages(model.supportsImages()),
+            .withSupportsImages(model.supportsImages())
+            .withDeliveryController(ensureDelivery(c)),
             128, listener, runtime.contextWindow());
         loop.setTestRunStore(c.testRunStore);
         loop.setHookService(new com.agentcode.hooks.HookService());
         loop.setMediaAttachmentResolver(new com.agentcode.tools.MediaAttachmentResolver());
         com.agentcode.tools.ExploreTool.bindMaxSteps(tools, 128);
         loop.setPlanConfirmPrompt(planConfirmBroker.promptFor(id));
+        loop.setDeliveryController(ensureDelivery(c));
+        loop.setDeliveryConfirmPrompt(deliveryConfirmBroker.promptFor(id));
+        loop.setRoleModelRegistry(roleModels);
+        loop.setProjectMapService(projectMapService);
         loop.setCheckpointService(checkpointService);
         loop.setPromptAssembler(promptAssembler);
         loop.setRepoMapService(repoMapService);
@@ -693,7 +725,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
             .put("nextStep", failure.nextStep());
         publish("turn_error", id, error);
       }
-      finally { c.mode.endTurn(); persistMode(c); permissionBroker.endTurn(id); reviewBroker.endTurn(id); planConfirmBroker.endTurn(id); secretReadBroker.endTurn(id); commandApprovalBroker.endTurn(id); }
+      finally { c.mode.endTurn(); persistMode(c); persistDelivery(c); permissionBroker.endTurn(id); reviewBroker.endTurn(id); planConfirmBroker.endTurn(id); deliveryConfirmBroker.endTurn(id); secretReadBroker.endTurn(id); commandApprovalBroker.endTurn(id); }
     });
     return true;
   }
@@ -756,6 +788,9 @@ public final class AgentCodeWebServer implements AutoCloseable {
     for (var review : reviewBroker.pending()) reviews.add(reviewJson(review));
     ArrayNode planConfirms = out.putArray("pendingPlanConfirm");
     for (var confirm : planConfirmBroker.pending()) planConfirms.add(planConfirmJson(confirm));
+    ArrayNode deliveryConfirms = out.putArray("pendingDeliveryConfirm");
+    for (var confirm : deliveryConfirmBroker.pending()) deliveryConfirms.add(deliveryConfirmJson(confirm));
+    if (roleModels != null) out.put("roles", roleModels.rolesSummary());
     ArrayNode secretReads = out.putArray("pendingSecretReads");
     for (var read : secretReadBroker.pending()) secretReads.add(secretReadJson(read));
     ArrayNode commandApprovals = out.putArray("pendingCommandApproval");
@@ -764,7 +799,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
     ObjectNode metrics=out.putObject("metrics"); int turns=0,toolsCount=0,errors=0,compactions=0,tokens=0; for(Conversation c:conversations.values()){turns+=c.turns;toolsCount+=c.toolCalls;errors+=c.errors;compactions+=c.compactions;tokens+=c.contextTokens;} metrics.put("turns",turns).put("toolCalls",toolsCount).put("errors",errors).put("compactions",compactions).put("contextTokens",tokens); return out;
   }
 
-  private ObjectNode sessionJson(Conversation c, Map<Path, GitWorktreeService.WorktreeInfo> currentWorktrees) { synchronized(c){ ObjectNode n=MAPPER.createObjectNode().put("id",c.id).put("title",c.title).put("running",c.running).put("turns",c.turns).put("toolCalls",c.toolCalls).put("errors",c.errors).put("compactions",c.compactions).put("contextTokens",c.contextTokens).put("messageCount",c.messages.size()).put("updatedAt",c.updatedAt.toString()).put("executionCwd",c.executionCwd.toString()).put("mode",c.mode.current().name()).put("modeLabel",c.mode.current().label()).put("sandboxLabel",SandboxLabels.current()); if(c.strategy!=null){n.put("strategyIdleNotice",c.strategy.lastIdleNotice()).put("strategyTurnNotice",c.strategy.lastTurnNotice());} if(c.awaitingUserQuestion!=null)n.put("awaitingUserQuestion",c.awaitingUserQuestion); if(c.parentSessionId!=null)n.put("parentSessionId",c.parentSessionId); if(c.forkBoundary!=null)n.put("forkBoundary",c.forkBoundary); if(c.worktreePath!=null){n.put("worktreePath",c.worktreePath.toString()).put("gitBranch",c.gitBranch==null?"":c.gitBranch).put("baseCommit",c.baseCommit==null?"":c.baseCommit);var info=currentWorktrees.get(c.worktreePath);n.put("worktreeAvailable",info!=null);if(info!=null)n.put("changedFiles",info.changedFiles()).put("head",info.head());} return n; } }
+  private ObjectNode sessionJson(Conversation c, Map<Path, GitWorktreeService.WorktreeInfo> currentWorktrees) { synchronized(c){ ObjectNode n=MAPPER.createObjectNode().put("id",c.id).put("title",c.title).put("running",c.running).put("turns",c.turns).put("toolCalls",c.toolCalls).put("errors",c.errors).put("compactions",c.compactions).put("contextTokens",c.contextTokens).put("messageCount",c.messages.size()).put("updatedAt",c.updatedAt.toString()).put("executionCwd",c.executionCwd.toString()).put("mode",c.mode.current().name()).put("modeLabel",c.mode.current().label()).put("sandboxLabel",SandboxLabels.current()); if(c.strategy!=null){n.put("strategyIdleNotice",c.strategy.lastIdleNotice()).put("strategyTurnNotice",c.strategy.lastTurnNotice());} if(c.awaitingUserQuestion!=null)n.put("awaitingUserQuestion",c.awaitingUserQuestion); if(c.parentSessionId!=null)n.put("parentSessionId",c.parentSessionId); if(c.forkBoundary!=null)n.put("forkBoundary",c.forkBoundary); if(c.worktreePath!=null){n.put("worktreePath",c.worktreePath.toString()).put("gitBranch",c.gitBranch==null?"":c.gitBranch).put("baseCommit",c.baseCommit==null?"":c.baseCommit);var info=currentWorktrees.get(c.worktreePath);n.put("worktreeAvailable",info!=null);if(info!=null)n.put("changedFiles",info.changedFiles()).put("head",info.head());} if(c.delivery!=null){var snap=c.delivery.snapshot(); n.put("deliveryActive",snap.active()).put("deliveryTask",snap.taskShortName()).put("deliveryStage",snap.stage().label()).put("deliveryDocStatus",snap.docStatus().label()); if(c.delivery.currentRole()!=null && roleModels!=null){n.put("deliveryRole",c.delivery.currentRole().label()).put("deliveryModel",roleModels.displayName(c.delivery.currentRole()));} if(!snap.acceptanceItems().isEmpty()){var items=n.putArray("acceptanceItems"); for(var item:snap.acceptanceItems()){items.add(MAPPER.createObjectNode().put("index",item.index()).put("text",item.text()).put("result",item.result()));}}} return n; } }
 
   private synchronized ObjectNode switchMode(String id, JsonNode body) {
     Conversation c = conversation(id);
@@ -791,6 +826,25 @@ public final class AgentCodeWebServer implements AutoCloseable {
     catch (Exception ignored) {}
   }
 
+  private com.agentcode.delivery.DeliveryController ensureDelivery(Conversation c) {
+    if (c.delivery == null) c.delivery = new com.agentcode.delivery.DeliveryController(c.executionCwd);
+    return c.delivery;
+  }
+
+  private void restoreDelivery(Conversation c) {
+    ensureDelivery(c);
+    com.agentcode.delivery.DeliverySessionBinding.restore(c.delivery, sessions, c.id);
+    com.agentcode.delivery.DeliverySessionBinding.persist(c.delivery, sessions, c.id);
+  }
+
+  private void persistDelivery(Conversation c) {
+    if (c == null || c.delivery == null) return;
+    try {
+      String json = com.agentcode.delivery.DeliveryStateCodec.toJson(c.delivery.snapshot());
+      if (!json.isBlank()) sessions.appendDeliveryState(c.id, json);
+    } catch (Exception ignored) {}
+  }
+
   private void applyStartupModeTo(Conversation c) {
     if (startupMode == null || c == null) return;
     c.mode.switchIdle(startupMode);
@@ -804,6 +858,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
     } catch (Exception ignored) {
       c.mode.restore(AgentMode.ASK, AgentMode.ASK);
     }
+    restoreDelivery(c);
   }
 
   private ObjectNode worktreeState() {
@@ -1006,6 +1061,14 @@ public final class AgentCodeWebServer implements AutoCloseable {
     }
   }
 
+  private static com.agentcode.delivery.DeliveryConfirmChoice parseDeliveryConfirmChoice(String raw) {
+    try {
+      return com.agentcode.delivery.DeliveryConfirmChoice.valueOf(raw == null ? "" : raw.trim());
+    } catch (Exception ignored) {
+      return com.agentcode.delivery.DeliveryConfirmChoice.STOP;
+    }
+  }
+
   private static CommandApprovalDecision parseCommandApproval(JsonNode body) {
     boolean allowed = body.path("commandAllowed").asBoolean(false);
     java.util.ArrayList<String> hosts = new java.util.ArrayList<>();
@@ -1060,6 +1123,16 @@ public final class AgentCodeWebServer implements AutoCloseable {
         .put("id", confirm.id())
         .put("sessionId", confirm.sessionId())
         .put("planText", confirm.request().planText() == null ? "" : confirm.request().planText())
+        .put("createdAt", confirm.createdAt().toString());
+  }
+
+  private static ObjectNode deliveryConfirmJson(WebDeliveryConfirmBroker.PendingConfirm confirm) {
+    return MAPPER.createObjectNode()
+        .put("id", confirm.id())
+        .put("sessionId", confirm.sessionId())
+        .put("kind", confirm.request().kind())
+        .put("title", confirm.request().title())
+        .put("body", confirm.request().body())
         .put("createdAt", confirm.createdAt().toString());
   }
 
@@ -1403,6 +1476,6 @@ public final class AgentCodeWebServer implements AutoCloseable {
   private static void resource(HttpExchange e,String name,String type)throws IOException{var in=AgentCodeWebServer.class.getClassLoader().getResourceAsStream(name);if(in==null){error(e,404,"resource not found");return;}byte[] b=in.readAllBytes();e.getResponseHeaders().set("Content-Type",type);e.getResponseHeaders().set("Cache-Control","no-store");e.sendResponseHeaders(200,b.length);try(OutputStream o=e.getResponseBody()){o.write(b);}}
   private static void json(HttpExchange e,JsonNode n)throws IOException{byte[] b=n.toString().getBytes(StandardCharsets.UTF_8);e.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");e.sendResponseHeaders(200,b.length);try(OutputStream o=e.getResponseBody()){o.write(b);}}
   private static void error(HttpExchange e,int status,String message)throws IOException{ObjectNode n=MAPPER.createObjectNode().put("ok",false).put("error",message==null?"error":message);byte[] b=n.toString().getBytes(StandardCharsets.UTF_8);e.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");e.sendResponseHeaders(status,b.length);try(OutputStream o=e.getResponseBody()){o.write(b);}}
-  @Override public synchronized void close(){if(server!=null)server.stop(0);permissionBroker.close();reviewBroker.close();planConfirmBroker.close();secretReadBroker.close();commandApprovalBroker.close();turns.shutdownNow();scheduler.shutdownNow();for(OutputStream o:subscribers.keySet()){try{o.close();}catch(Exception ignored){}}subscribers.clear();}
-  private final class Conversation { final String id; final ModeController mode = new ModeController(); final SessionNetworkGrants networkGrants = new SessionNetworkGrants(); final TestRunStore testRunStore = new TestRunStore(); String title = "会话"; String parentSessionId; Integer forkBoundary; Path executionCwd=cwd; Path worktreePath; String gitBranch; String baseCommit; String awaitingUserQuestion; List<ChatMessage> messages=new ArrayList<>(); List<JsonNode> trace=new ArrayList<>(); int savedCount=1,turns,toolCalls,errors,compactions,contextTokens; boolean running,titleLocked,worktreeUnavailable,cancelRequested; volatile AgentLoop runningAgentLoop; Instant updatedAt=Instant.now(); SessionStrategyState strategy; ExperienceRecorder experience; com.agentcode.tool.SessionEditTracker editTracker; Conversation(String id){this.id=id;} }
+  @Override public synchronized void close(){if(server!=null)server.stop(0);permissionBroker.close();reviewBroker.close();planConfirmBroker.close();deliveryConfirmBroker.close();secretReadBroker.close();commandApprovalBroker.close();turns.shutdownNow();scheduler.shutdownNow();for(OutputStream o:subscribers.keySet()){try{o.close();}catch(Exception ignored){}}subscribers.clear();}
+  private final class Conversation { final String id; final ModeController mode = new ModeController(); final SessionNetworkGrants networkGrants = new SessionNetworkGrants(); final TestRunStore testRunStore = new TestRunStore(); String title = "会话"; String parentSessionId; Integer forkBoundary; Path executionCwd=cwd; Path worktreePath; String gitBranch; String baseCommit; String awaitingUserQuestion; List<ChatMessage> messages=new ArrayList<>(); List<JsonNode> trace=new ArrayList<>(); int savedCount=1,turns,toolCalls,errors,compactions,contextTokens; boolean running,titleLocked,worktreeUnavailable,cancelRequested; volatile AgentLoop runningAgentLoop; Instant updatedAt=Instant.now(); SessionStrategyState strategy; ExperienceRecorder experience; com.agentcode.tool.SessionEditTracker editTracker; com.agentcode.delivery.DeliveryController delivery; Conversation(String id){this.id=id;} }
 }

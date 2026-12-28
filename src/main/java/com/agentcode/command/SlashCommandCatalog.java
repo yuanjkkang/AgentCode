@@ -31,6 +31,9 @@ public final class SlashCommandCatalog {
       command("/config-paths", "Show config home directory"),
       command("/permissions", "Show permission storage and rule counts"),
       command("/mode", "Show or switch the current session mode"),
+      command("/roles", "Show explore, design, implement, and review models"),
+      command("/deliver <goal>", "Enter the delivery path with a goal"),
+      command("/deliver stop", "Leave the delivery path"),
       command("/plan", "Enter plan mode"),
       command("/act", "Leave plan mode after the confirm UI is closed"),
       command("/exit", "Exit")

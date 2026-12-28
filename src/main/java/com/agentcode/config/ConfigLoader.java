@@ -60,6 +60,7 @@ public class ConfigLoader {
     json.put("stripThinking", config.stripThinking());
     json.put("protocol", config.protocol().protocolValue());
     json.put("openaiSupportsImages", config.openaiSupportsImages());
+    writeRoles(json, config.roles());
     Files.writeString(path, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(json) + "\n");
   }
 
@@ -101,7 +102,8 @@ public class ConfigLoader {
         integer(json, "contextWindow", 0),
         json.path("stripThinking").asBoolean(false),
         json.has("protocol") ? ModelProtocol.fromProtocolValue(json.path("protocol").asText()) : null,
-        json.path("openaiSupportsImages").asBoolean(false));
+        json.path("openaiSupportsImages").asBoolean(false),
+        readRoles(json));
     return overlay;
   }
 
@@ -134,6 +136,47 @@ public class ConfigLoader {
     } catch (Exception ignored) {
       return base;
     }
+  }
+
+  private static void writeRoles(ObjectNode json, com.agentcode.model.RoleModelSettings roles) {
+    if (roles == null) return;
+    ObjectNode node = json.putObject("roles");
+    writeRole(node, "explore", roles.explore());
+    writeRole(node, "design", roles.design());
+    writeRole(node, "implement", roles.implement());
+    writeRole(node, "review", roles.review());
+  }
+
+  private static void writeRole(ObjectNode parent, String name, com.agentcode.model.RoleModelConfig role) {
+    if (role == null || !role.configured()) return;
+    ObjectNode node = parent.putObject(name);
+    if (role.model() != null) node.put("model", role.model());
+    if (role.baseUrl() != null) node.put("baseUrl", role.baseUrl());
+    if (role.authToken() != null) node.put("authToken", role.authToken());
+    if (role.protocol() != null) node.put("protocol", role.protocol().protocolValue());
+  }
+
+  private static com.agentcode.model.RoleModelSettings readRoles(JsonNode json) {
+    JsonNode roles = json.get("roles");
+    if (roles == null || !roles.isObject()) return com.agentcode.model.RoleModelSettings.NONE;
+    return new com.agentcode.model.RoleModelSettings(
+        readRole(roles.get("explore")),
+        readRole(roles.get("design")),
+        readRole(roles.get("implement")),
+        readRole(roles.get("review")));
+  }
+
+  private static com.agentcode.model.RoleModelConfig readRole(JsonNode node) {
+    if (node == null || !node.isObject()) return com.agentcode.model.RoleModelConfig.EMPTY;
+    ModelProtocol protocol = null;
+    if (node.has("protocol") && !node.path("protocol").asText("").isBlank()) {
+      protocol = ModelProtocol.fromProtocolValue(node.path("protocol").asText());
+    }
+    return new com.agentcode.model.RoleModelConfig(
+        text(node, "model", null),
+        text(node, "baseUrl", null),
+        text(node, "authToken", null),
+        protocol);
   }
 
   private static String text(JsonNode json, String field, String fallback) {

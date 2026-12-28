@@ -168,7 +168,9 @@ agentcode -p "找出启动入口" --output-format json
 | 本轮允许编辑 | `/mode edit` 或 `--mode edit` | 这一轮里改文件少打断 |
 | 全部询问 | `/mode ask-all` 或 `--mode ask-all` | 每一步都要确认 |
 
-CLI / TUI 里输入 `/help` 可查看命令。常用的还有 `/tools`、`/status`、`/mode`、`/resume`、`/fork`、`/compact`。
+CLI / TUI 里输入 `/help` 可查看命令。常用的还有 `/tools`、`/status`、`/mode`、`/resume`、`/fork`、`/compact`、`/roles`、`/deliver`。
+
+日常改文件、修缺陷或只要评估，仍走上面的模式。要做一项需求并走设计门禁时，CLI / TUI 发送 `/deliver` 并写上目标，Web 直接说“进入交付”。拿不准时，本轮只询问走交付还是日常处理。产品设计未确认前不写技术设计，技术设计未确认前不改业务代码。
 
 ## Web 工作台
 

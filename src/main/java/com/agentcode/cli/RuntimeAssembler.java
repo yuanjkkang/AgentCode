@@ -2,6 +2,7 @@ package com.agentcode.cli;
 
 import com.agentcode.config.ConfigLoader;
 import com.agentcode.config.RuntimeConfig;
+import com.agentcode.context.ProjectMapService;
 import com.agentcode.context.RepoMapService;
 import com.agentcode.fs.PathRuleService;
 import com.agentcode.git.GitCheckpointService;
@@ -9,6 +10,8 @@ import com.agentcode.instructions.SystemPromptAssembler;
 import com.agentcode.mcp.SessionMcpCatalog;
 import com.agentcode.model.ModelAdapter;
 import com.agentcode.model.ModelAdapterFactory;
+import com.agentcode.model.ModelRole;
+import com.agentcode.model.RoleModelRegistry;
 import com.agentcode.permissions.PermissionManager;
 import com.agentcode.tool.ToolRegistry;
 import com.agentcode.tools.DefaultTools;
@@ -36,7 +39,9 @@ final class RuntimeAssembler {
       com.agentcode.sandbox.CommandSandbox commandSandbox,
       SystemPromptAssembler promptAssembler,
       RepoMapService repoMapService,
-      SessionMcpCatalog mcpCatalog
+      SessionMcpCatalog mcpCatalog,
+      RoleModelRegistry roleModels,
+      ProjectMapService projectMapService
   ) {
   }
 
@@ -47,9 +52,12 @@ final class RuntimeAssembler {
     // 先建不含 explore 的工具表给模型适配器，再装配探索运行器和生产工具表。
     ToolRegistry bootstrapTools = DefaultTools.create(services, mcpCatalog);
     ModelAdapter model = ModelAdapterFactory.create(config, bootstrapTools, mock);
-    var explore = new com.agentcode.tools.ExploreTool(new com.agentcode.subagent.SubagentRunner(model, 128));
+    RoleModelRegistry roleModels = new RoleModelRegistry(config, bootstrapTools, mock, model);
+    ModelAdapter exploreModel = roleModels.adapterFor(ModelRole.EXPLORE);
+    var explore = new com.agentcode.tools.ExploreTool(new com.agentcode.subagent.SubagentRunner(exploreModel, 128));
     ToolRegistry tools = DefaultTools.create(services, mcpCatalog, explore);
     RepoMapService repoMapService = services.repoMapService();
+    ProjectMapService projectMapService = new ProjectMapService(repoMapService);
     SystemPromptAssembler promptAssembler = new SystemPromptAssembler(repoMapService);
     return new AssembledRuntime(
         cwd, config,
@@ -58,6 +66,6 @@ final class RuntimeAssembler {
             services.commandSandbox(), true),
         tools, model, services.checkpointService(),
         services.pathRuleService(), services.commandSandbox(), promptAssembler, repoMapService,
-        mcpCatalog);
+        mcpCatalog, roleModels, projectMapService);
   }
 }

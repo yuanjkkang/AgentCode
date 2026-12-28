@@ -7,8 +7,21 @@ import com.agentcode.context.MicroCompactService;
 import com.agentcode.context.CompactService;
 import com.agentcode.context.ContextStats;
 import com.agentcode.context.RepoMapRankHint;
+import com.agentcode.context.ProjectMapService;
+import com.agentcode.context.ProjectMapSnapshot;
 import com.agentcode.context.RepoMapService;
 import com.agentcode.context.TokenEstimator;
+import com.agentcode.delivery.DeliveryConfirmChoice;
+import com.agentcode.delivery.DeliveryConfirmDecision;
+import com.agentcode.delivery.DeliveryConfirmNotes;
+import com.agentcode.delivery.DeliveryConfirmPrompt;
+import com.agentcode.delivery.DeliveryConfirmRequest;
+import com.agentcode.delivery.DeliveryController;
+import com.agentcode.delivery.DeliveryPath;
+import com.agentcode.delivery.DeliverySessionState;
+import com.agentcode.delivery.RejectingDeliveryConfirmPrompt;
+import com.agentcode.model.ModelRole;
+import com.agentcode.model.RoleModelRegistry;
 import com.agentcode.context.ToolResultStorage;
 import com.agentcode.instructions.SystemPromptAssembler;
 import com.agentcode.git.GitCheckpointService;
@@ -47,6 +60,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -63,7 +79,7 @@ public class AgentLoop {
 
   private final ModelAdapter model;
   private final ToolRegistry tools;
-  private final ToolContext toolContext;
+  private ToolContext toolContext;
   private final int maxSteps;
   private final ToolResultStorage toolResultStorage;
   private final AgentLoopListener listener;
@@ -93,6 +109,12 @@ public class AgentLoop {
   private TurnIntent currentTurnIntent = TurnIntent.WORK;
   private long turnStartedAtMillis;
   private int turnToolCalls;
+  private DeliveryController deliveryController;
+  private DeliveryConfirmPrompt deliveryConfirmPrompt = RejectingDeliveryConfirmPrompt.INSTANCE;
+  private RoleModelRegistry roleModels;
+  private ProjectMapService projectMapService;
+  private boolean projectMapNoticeSent;
+  private String deliveryStopMessage;
 
   public AgentLoop(ModelAdapter model, ToolRegistry tools, ToolContext toolContext, int maxSteps) {
     this(model, tools, toolContext, maxSteps, AgentLoopListener.NOOP, DEFAULT_CONTEXT_WINDOW);
@@ -121,6 +143,38 @@ public class AgentLoop {
    */
   public List<ChatMessage> runTurn(List<ChatMessage> initialMessages) throws Exception {
     TurnState state = prepareTurn(initialMessages);
+    if (deliveryStopMessage != null && !deliveryStopMessage.isBlank()) {
+      state.messages.add(new ChatMessage.AssistantMessage(deliveryStopMessage));
+      return finishTurn(state.messages);
+    }
+    if (deliveryController != null && deliveryController.snapshot().awaitingResumeChoice()) {
+      String resume = openDeliveryConfirm("resume", "继续上次交付",
+          DeliveryConfirmNotes.resumePrompt(deliveryController.snapshot().lastExitedTask()));
+      if (resume != null) {
+        state.messages.add(new ChatMessage.AssistantMessage(resume));
+        if (deliveryController.snapshot().awaitingResumeChoice() || !deliveryController.snapshot().active()) {
+          return finishTurn(state.messages);
+        }
+      }
+    }
+    if (deliveryController != null && deliveryController.snapshot().awaitingPathChoice()
+        && !toolContext.headless()) {
+      String path = openDeliveryConfirm("path", "选择路径", DeliveryConfirmNotes.pathPrompt());
+      if (path != null) state.messages.add(new ChatMessage.AssistantMessage(path));
+      // 询问路径的这一轮只完成选择，不改业务代码。
+      return finishTurn(state.messages);
+    }
+    if (deliveryController != null && deliveryController.needsBaselineConfirm()
+        && !toolContext.headless()) {
+      String baseline = openDeliveryConfirm("baseline", "确认基线",
+          DeliveryConfirmNotes.baselinePrompt());
+      if (baseline != null) {
+        state.messages.add(new ChatMessage.AssistantMessage(baseline));
+        if (deliveryController.needsBaselineConfirm()) {
+          return finishTurn(state.messages);
+        }
+      }
+    }
     if (hookService != null) {
       hookService.load(toolContext.cwd());
       hookService.setAllowWorkspaceWrite(hookMayWriteWorkspace());
@@ -228,9 +282,19 @@ public class AgentLoop {
   private boolean hookMayWriteWorkspace() {
     if (currentTurnIntent == TurnIntent.ANSWER) return false;
     ModeController mode = toolContext.modeController();
-    if (mode == null) return true;
-    AgentMode current = mode.current();
-    return current != AgentMode.PLAN && current != AgentMode.READONLY;
+    if (mode != null) {
+      AgentMode current = mode.current();
+      if (current == AgentMode.PLAN || current == AgentMode.READONLY) return false;
+    }
+    if (deliveryController != null) {
+      DeliverySessionState snapshot = deliveryController.snapshot();
+      if (snapshot.turnPath() == DeliveryPath.ASK_PATH || snapshot.awaitingPathChoice()) return false;
+      if (snapshot.active() && (snapshot.stage() == com.agentcode.delivery.DeliveryStage.READ
+          || snapshot.stage().documentStage())) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** 本轮钩子配置是否加载失败。无头据此决定退出码，避免误伤正文里提到 hooks.json 的回答。 */
@@ -283,6 +347,31 @@ public class AgentLoop {
     this.turnReviewService = turnReviewService;
   }
 
+  /** 注入交付控制器。未注入时保持日常路径，不追加交付拦截。 */
+  public void setDeliveryController(DeliveryController deliveryController) {
+    this.deliveryController = deliveryController;
+    if (deliveryController != null) {
+      this.toolContext = this.toolContext.withDeliveryController(deliveryController);
+    }
+  }
+
+  /** 注入交付确认提示。未注入时视为先停在这里。 */
+  public void setDeliveryConfirmPrompt(DeliveryConfirmPrompt deliveryConfirmPrompt) {
+    this.deliveryConfirmPrompt = deliveryConfirmPrompt == null
+        ? RejectingDeliveryConfirmPrompt.INSTANCE
+        : deliveryConfirmPrompt;
+  }
+
+  /** 注入角色模型登记表。未注入时全部步骤继续使用会话适配器。 */
+  public void setRoleModelRegistry(RoleModelRegistry roleModels) {
+    this.roleModels = roleModels;
+  }
+
+  /** 注入项目地图服务。未注入时不追加项目地图。 */
+  public void setProjectMapService(ProjectMapService projectMapService) {
+    this.projectMapService = projectMapService;
+  }
+
   /** 写文件或跑命令成功后立刻失效摘要，后续请求重新扫描。 */
   private void invalidateRepoMapIfNeeded(String toolName, ToolResult result) {
     if (repoMapService == null || result == null || !result.ok()) return;
@@ -310,6 +399,8 @@ public class AgentLoop {
       trimNoticeSent = true;
       listener.onProgressMessage("仓库摘要已按当前任务裁剪");
     }
+    prompt = appendProjectMap(prompt);
+    prompt = appendDeliveryPrompt(prompt);
     if (experienceRecorder != null) experienceRecorder.recordInjected(assembled.bullets());
     if (state.messages.isEmpty() || !(state.messages.getFirst() instanceof ChatMessage.SystemMessage)) {
       state.messages.addFirst(new ChatMessage.SystemMessage(prompt));
@@ -336,7 +427,17 @@ public class AgentLoop {
     turnStartedAtMillis = System.currentTimeMillis();
     turnToolCalls = 0;
     trimNoticeSent = false;
+    projectMapNoticeSent = false;
     remainingSteps = maxSteps;
+    deliveryStopMessage = null;
+    if (deliveryController != null) {
+      toolContext = toolContext.withDeliveryController(deliveryController);
+      deliveryStopMessage = deliveryController.beginTurn(turnTaskText, toolContext.headless());
+      DeliverySessionState snapshot = deliveryController.snapshot();
+      if (snapshot.turnPath() == DeliveryPath.ASK_PATH || snapshot.awaitingPathChoice()) {
+        currentTurnIntent = TurnIntent.ANSWER;
+      }
+    }
     TurnState state = new TurnState(messages, UUID.randomUUID().toString().substring(0, 8));
     state.intent = currentTurnIntent;
     return state;
@@ -365,7 +466,7 @@ public class AgentLoop {
 
     emitTurnActivity("compacting", "compact");
     CompactService.CompactResult compact = CompactService.compactWithStats(
-        state.messages, DEFAULT_COMPACT_TAIL_MESSAGES, contextWindow, toolContext.cwd(), model);
+        state.messages, DEFAULT_COMPACT_TAIL_MESSAGES, contextWindow, toolContext.cwd(), sessionModel());
     if (compact.summary() == null) return;
     state.messages = new ArrayList<>(compact.messages());
     listener.onAutoCompact(compact);
@@ -426,6 +527,7 @@ public class AgentLoop {
       finished = appendStructuredToolResults(state, toolCalls, batch, budgetedResults);
     }
     if (finished.isPresent()) return finished;
+    if (batch.deliveryDocText != null) return handleDeliveryConfirm(state, batch);
     if (batch.planText == null) return Optional.empty();
     return handlePlanConfirm(state, batch);
   }
@@ -452,6 +554,9 @@ public class AgentLoop {
   }
 
   private ToolBatchResult runToolCalls(TurnState state, AgentStep.ToolCallsStep toolCalls) throws Exception {
+    if (allExplore(toolCalls.calls())) {
+      return runExploreBatch(state, toolCalls);
+    }
     ToolBatchResult batch = new ToolBatchResult();
     for (ToolCall call : toolCalls.calls()) {
       if (cancelled) {
@@ -466,7 +571,7 @@ public class AgentLoop {
           .withTurnIntent(state.intent);
       if (testRunStore != null) callContext = callContext.withTestRunStore(testRunStore);
       if (hookService != null) callContext = callContext.withHookService(hookService);
-      if (model.supportsImages()) callContext = callContext.withSupportsImages(true);
+      if (currentAdapter().supportsImages()) callContext = callContext.withSupportsImages(true);
       callContext = callContext.withMaxSteps(maxSteps);
       int testsBefore = testRunStore == null ? 0 : testRunStore.thisTurnCount();
       boolean exploring = "explore".equals(call.toolName());
@@ -519,6 +624,11 @@ public class AgentLoop {
         // 计划正文先写入结果；确认后再改成用户选择。同一批后续工具不再执行。
         batch.planText = result.output();
         batch.planCallId = call.id();
+        break;
+      }
+      if ("present_delivery_doc".equals(call.toolName()) && result.ok()) {
+        batch.deliveryDocText = result.output();
+        batch.deliveryDocCallId = call.id();
         break;
       }
     }
@@ -630,6 +740,10 @@ public class AgentLoop {
   /** 验证失败且允许继续时返回 empty，让循环再给模型一次机会。 */
   private Optional<List<ChatMessage>> finishOrContinueAfterVerify(TurnState state, boolean allowContinue) {
     if (maybeVerify(state, allowContinue)) return Optional.empty();
+    maybeRecordAcceptance();
+    maybeEnterAccept(state);
+    maybeOpenAcceptConfirm(state);
+    maybeOpenBaselineConfirm(state);
     maybeReviewTurn();
     return Optional.of(finishTurn(state.messages));
   }
@@ -905,6 +1019,9 @@ public class AgentLoop {
           return ToolResult.error(ToolAccessPolicy.denialMessage(
               current, intent, toolName, "执行 " + toolName));
         }
+        String deliveryDenial = com.agentcode.delivery.DeliveryWritePolicy.denyTool(
+            callContext, toolName, mcpReadOnly);
+        if (deliveryDenial != null) return ToolResult.error(deliveryDenial);
         try {
           return dynamic.run(input, callContext);
         } catch (Exception error) {
@@ -922,7 +1039,7 @@ public class AgentLoop {
     List<ChatMessage> copy = new ArrayList<>(messages);
     if (mediaAttachmentResolver != null) {
       ToolContext resolveContext = toolContext;
-      if (model.supportsImages()) resolveContext = resolveContext.withSupportsImages(true);
+      if (currentAdapter().supportsImages()) resolveContext = resolveContext.withSupportsImages(true);
       copy = new ArrayList<>(mediaAttachmentResolver.resolve(copy, resolveContext));
     }
     ModeController mode = toolContext.modeController();
@@ -930,6 +1047,12 @@ public class AgentLoop {
     if (currentTurnIntent == TurnIntent.ANSWER) {
       String answer = "本轮只要评估，先给出结论；写文件、改文件和跑命令会被拒绝。用户若要修改，需要再发一条明确要求。";
       constraint = constraint.isBlank() ? answer : constraint + answer;
+    }
+    if (deliveryController != null) {
+      String delivery = deliveryController.promptBlock();
+      if (delivery != null && !delivery.isBlank()) {
+        constraint = constraint.isBlank() ? delivery : constraint + delivery;
+      }
     }
     if (!constraint.isBlank()) copy.add(new ChatMessage.SystemMessage(constraint));
     return copy;
@@ -983,7 +1106,22 @@ public class AgentLoop {
     waitNotice.setDaemon(true);
     waitNotice.start();
     try {
-      return model.next(requestMessages(state.messages), listener, visibleTools());
+      ModelAdapter primary = currentAdapter();
+      try {
+        return primary.next(requestMessages(state.messages), listener, visibleTools());
+      } catch (Exception error) {
+        if (primary == sessionModel()) throw error;
+        listener.onProgressMessage("角色模型失败，改用当前会话模型重试一次。");
+        try {
+          return sessionModel().next(requestMessages(state.messages), listener, visibleTools());
+        } catch (Exception retry) {
+          ModelRole role = currentRole();
+          String name = roleModels == null ? "" : roleModels.displayName(role);
+          throw new IllegalStateException("角色模型失败：" + role.label()
+              + (name == null || name.isBlank() ? "" : "（" + name + "）")
+              + "。请检查该角色配置，或改回只用当前会话模型。", retry);
+        }
+      }
     } finally {
       modelDone.set(true);
     }
@@ -1010,6 +1148,239 @@ public class AgentLoop {
     private boolean interrupted;
     private String planText;
     private String planCallId;
+    private String deliveryDocText;
+    private String deliveryDocCallId;
+  }
+
+  private String appendProjectMap(String prompt) {
+    if (projectMapService == null) return prompt;
+    boolean deliveryActive = deliveryController != null && deliveryController.snapshot().active();
+    if (!projectMapService.shouldBuild(toolContext.cwd(), turnTaskText, deliveryActive)
+        && (deliveryController == null || !deliveryController.needsProjectMap(turnTaskText))) {
+      return prompt;
+    }
+    ProjectMapSnapshot snapshot = projectMapService.snapshot(toolContext.cwd(), turnTaskText);
+    if (snapshot == null || snapshot.failed() || snapshot.text() == null || snapshot.text().isBlank()) {
+      return prompt;
+    }
+    if (snapshot.trimmed() && !projectMapNoticeSent) {
+      projectMapNoticeSent = true;
+      listener.onProgressMessage(ProjectMapService.TRIM_MARK);
+    }
+    if (deliveryController != null) deliveryController.markMapReady();
+    String block = "\n## Project map\n" + snapshot.text().trim() + "\n";
+    String reminderEnd = "</system-reminder>";
+    int endAt = prompt.lastIndexOf(reminderEnd);
+    if (endAt >= 0) return prompt.substring(0, endAt) + block + prompt.substring(endAt);
+    return prompt + "\n\n<system-reminder>" + block + reminderEnd;
+  }
+
+  private String appendDeliveryPrompt(String prompt) {
+    if (deliveryController == null) return prompt;
+    String block = deliveryController.promptBlock();
+    if (roleModels != null && deliveryController.snapshot().active()) {
+      ModelRole role = currentRole();
+      block = (block == null ? "" : block + "\n") + "当前角色：" + role.label()
+          + "。当前模型：" + roleModels.displayName(role) + "。";
+    }
+    if (block == null || block.isBlank()) return prompt;
+    String reminderEnd = "</system-reminder>";
+    int endAt = prompt.lastIndexOf(reminderEnd);
+    String inserted = "\n## Delivery\n" + block.trim() + "\n";
+    if (endAt >= 0) return prompt.substring(0, endAt) + inserted + prompt.substring(endAt);
+    return prompt + "\n\n<system-reminder>" + inserted + reminderEnd;
+  }
+
+  private ModelAdapter sessionModel() {
+    return roleModels == null ? model : roleModels.sessionAdapter();
+  }
+
+  private ModelRole currentRole() {
+    if (deliveryController != null && deliveryController.snapshot().active()) {
+      return deliveryController.currentRole();
+    }
+    return ModelRole.EXPLORE;
+  }
+
+  private ModelAdapter currentAdapter() {
+    if (roleModels == null) return model;
+    // 日常路径继续用会话模型。角色编制只在交付路径按阶段选用。
+    if (deliveryController == null || !deliveryController.snapshot().active()) {
+      return roleModels.sessionAdapter();
+    }
+    return roleModels.adapterFor(currentRole());
+  }
+
+  private static boolean allExplore(List<ToolCall> calls) {
+    if (calls == null || calls.isEmpty()) return false;
+    for (ToolCall call : calls) {
+      if (call == null || !"explore".equals(call.toolName())) return false;
+    }
+    return true;
+  }
+
+  /** 同一批全是探索时最多同时跑 3 个。失败写明未完成范围，本轮继续。 */
+  private ToolBatchResult runExploreBatch(TurnState state, AgentStep.ToolCallsStep toolCalls) throws Exception {
+    ToolBatchResult batch = new ToolBatchResult();
+    List<ToolCall> calls = toolCalls.calls();
+    ExecutorService pool = Executors.newFixedThreadPool(Math.min(3, calls.size()));
+    try {
+      if (hookService != null) hookService.setAllowWorkspaceWrite(false);
+      List<Future<ToolResult>> futures = new ArrayList<>();
+      for (ToolCall call : calls) {
+        if (cancelled) {
+          appendInterrupted(state.messages);
+          batch.interrupted = true;
+          return batch;
+        }
+        listener.onToolStart(call.toolName(), call.input());
+        turnToolCalls++;
+        String goal = call.input() == null ? "" : call.input().path("goal").asText("");
+        listener.onExploreStart(goal);
+        ToolContext callContext = toolContext.withTurnId(state.turnId).withToolCallId(call.id())
+            .withTurnIntent(state.intent).withMaxSteps(maxSteps);
+        if (testRunStore != null) callContext = callContext.withTestRunStore(testRunStore);
+        if (hookService != null) callContext = callContext.withHookService(hookService);
+        ToolContext frozen = callContext;
+        futures.add(pool.submit(() -> executeTool(call.toolName(), call.input(), frozen, state)));
+      }
+      for (int i = 0; i < calls.size(); i++) {
+        ToolCall call = calls.get(i);
+        ToolResult result;
+        try {
+          result = futures.get(i).get();
+        } catch (Exception error) {
+          String scope = call.input() == null ? "" : call.input().path("scope").asText("");
+          result = ToolResult.error("探索失败，未完成范围：" + (scope.isBlank() ? call.input() : scope)
+              + "。" + (error.getMessage() == null ? error.toString() : error.getMessage()));
+        }
+        if (result != null && !result.ok()) {
+          String output = result.output() == null ? "" : result.output();
+          if (!output.contains("未完成范围")) {
+            String scope = call.input() == null ? "" : call.input().path("scope").asText("");
+            result = ToolResult.error(output + " 未完成范围：" + (scope.isBlank() ? "本次探索" : scope));
+          }
+        }
+        listener.onExploreEnd(result == null ? "" : result.output());
+        listener.onToolResult(call.toolName(), result == null ? "" : result.output(), result == null || !result.ok());
+        batch.executed.add(new ExecutedToolResult(call, result));
+        batch.pendingResults.add(new ChatMessage.ToolResultMessage(
+            call.id(), call.toolName(), result == null ? "" : result.output(),
+            result == null || !result.ok(), List.of()));
+      }
+    } finally {
+      pool.shutdownNow();
+      if (hookService != null) hookService.setAllowWorkspaceWrite(hookMayWriteWorkspace());
+    }
+    return batch;
+  }
+
+  private Optional<List<ChatMessage>> handleDeliveryConfirm(TurnState state, ToolBatchResult batch) {
+    String message = openDeliveryConfirm("document",
+        deliveryController == null ? "确认文档" : deliveryController.snapshot().stage().label(),
+        batch.deliveryDocText);
+    replaceDeliveryToolResult(state.messages, batch.deliveryDocCallId, message == null ? batch.deliveryDocText : message);
+    if (deliveryController != null
+        && deliveryController.snapshot().docStatus() == com.agentcode.delivery.DeliveryDocStatus.PENDING_CONFIRM) {
+      return finishOrContinueAfterVerify(state, false);
+    }
+    state.messages.add(new ChatMessage.AssistantProgressMessage(
+        message == null ? "文档确认已处理，本轮继续。" : message));
+    return Optional.empty();
+  }
+
+  private String openDeliveryConfirm(String kind, String title, String body) {
+    DeliveryConfirmDecision decision;
+    try {
+      decision = deliveryConfirmPrompt.confirm(new DeliveryConfirmRequest(kind, title, body));
+    } catch (RuntimeException error) {
+      decision = new DeliveryConfirmDecision(DeliveryConfirmChoice.STOP);
+    }
+    if (decision == null) decision = new DeliveryConfirmDecision(DeliveryConfirmChoice.STOP);
+    if (toolContext.headless() && decision.choice() == DeliveryConfirmChoice.STOP) {
+      return DeliveryConfirmNotes.headlessStop();
+    }
+    if (deliveryController == null) return "当前没有交付控制器。";
+    if ("baseline".equals(kind)) {
+      return deliveryController.confirmBaseline(decision.choice(), null);
+    }
+    return deliveryController.applyConfirm(decision.choice());
+  }
+
+  private void maybeRecordAcceptance() {
+    if (deliveryController == null) return;
+    DeliverySessionState snapshot = deliveryController.snapshot();
+    if (snapshot.stage() != com.agentcode.delivery.DeliveryStage.ACCEPT) return;
+    try {
+      java.nio.file.Path file = java.nio.file.Path.of(snapshot.currentDocPath());
+      if (!java.nio.file.Files.isRegularFile(file)) return;
+      String text = java.nio.file.Files.readString(file);
+      java.util.List<com.agentcode.delivery.AcceptanceItem> items = new java.util.ArrayList<>();
+      for (com.agentcode.delivery.AcceptanceItem item : snapshot.acceptanceItems()) {
+        String result = "";
+        if (text.contains(item.index() + ".") && text.contains("失败") && lineHas(text, item, "失败")) result = "失败";
+        else if (lineHas(text, item, "无法自动验证")) result = "无法自动验证";
+        else if (lineHas(text, item, "通过")) result = "通过";
+        items.add(new com.agentcode.delivery.AcceptanceItem(item.index(), item.text(), result));
+      }
+      if (!items.isEmpty()) deliveryController.recordAcceptance(items);
+    } catch (Exception ignored) {
+      // 读不到验收记录时保持原清单，不把交付标成完成。
+    }
+  }
+
+  private static boolean lineHas(
+      String text, com.agentcode.delivery.AcceptanceItem item, String mark) {
+    for (String line : text.split("\n")) {
+      if (line.contains(String.valueOf(item.index())) && line.contains(mark)) return true;
+    }
+    return false;
+  }
+
+  private void maybeEnterAccept(TurnState state) {
+    if (deliveryController == null) return;
+    String last = "";
+    for (int i = state.messages.size() - 1; i >= 0; i--) {
+      if (state.messages.get(i) instanceof ChatMessage.AssistantMessage assistant) {
+        last = assistant.content() == null ? "" : assistant.content();
+        break;
+      }
+    }
+    boolean failed = turnVerification != null && turnVerification.lastOutcome() != null
+        && turnVerification.lastOutcome().status() == VerificationStatus.FAILED;
+    String notice = deliveryController.tryEnterAccept(last, failed);
+    if (notice != null && !notice.isBlank()) listener.onProgressMessage(notice);
+  }
+
+  private void maybeOpenBaselineConfirm(TurnState state) {
+    if (deliveryController == null || !deliveryController.needsBaselineConfirm()) return;
+    String message = openDeliveryConfirm("baseline", "确认基线", DeliveryConfirmNotes.baselinePrompt());
+    if (message != null && !message.isBlank()) {
+      state.messages.add(new ChatMessage.AssistantMessage(message));
+    }
+  }
+
+  private void maybeOpenAcceptConfirm(TurnState state) {
+    if (deliveryController == null) return;
+    DeliverySessionState snapshot = deliveryController.snapshot();
+    if (snapshot.stage() != com.agentcode.delivery.DeliveryStage.ACCEPT) return;
+    if (snapshot.hasFailedAcceptance() || snapshot.acceptanceItems().isEmpty()) return;
+    String message = openDeliveryConfirm("accept", "验收收口", DeliveryConfirmNotes.acceptPrompt());
+    if (message != null && !message.isBlank()) {
+      state.messages.add(new ChatMessage.AssistantMessage(message));
+    }
+  }
+
+  private static void replaceDeliveryToolResult(List<ChatMessage> messages, String callId, String content) {
+    for (int i = messages.size() - 1; i >= 0; i--) {
+      ChatMessage message = messages.get(i);
+      if (message instanceof ChatMessage.ToolResultMessage result
+          && callId.equals(result.toolUseId())
+          && "present_delivery_doc".equals(result.toolName())) {
+        messages.set(i, new ChatMessage.ToolResultMessage(callId, "present_delivery_doc", content, false));
+        return;
+      }
+    }
   }
 
   private record ExecutedToolResult(ToolCall call, ToolResult result) {

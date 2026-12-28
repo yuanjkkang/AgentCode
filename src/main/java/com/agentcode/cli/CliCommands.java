@@ -150,8 +150,22 @@ final class CliCommands {
           + ", model=" + com.agentcode.config.ModelDisplay.modelName(runtime, session.mockFlag)
           + ", protocol=" + com.agentcode.config.ModelDisplay.protocolName(runtime, session.mockFlag)
           + ", sandbox=" + com.agentcode.sandbox.SandboxLabels.current()
-          + ", ctx=" + stats.estimatedTokens() + " est tokens, level=" + stats.warningLevel());
+          + ", ctx=" + stats.estimatedTokens() + " est tokens, level=" + stats.warningLevel()
+          + deliveryStatus(session));
       return Outcome.of(Result.HANDLED);
+    }
+    if ("/roles".equals(input)) {
+      System.out.println(session.roleModels == null
+          ? "探索、设计、实现、评审均使用当前会话模型。"
+          : session.roleModels.rolesSummary());
+      return Outcome.of(Result.HANDLED);
+    }
+    if ("/deliver".equals(input) || "/deliver stop".equals(input) || input.startsWith("/deliver ")) {
+      if ("/deliver".equals(input)) {
+        System.out.println("请给出本次交付目标。用法：/deliver <目标>");
+        return Outcome.of(Result.HANDLED);
+      }
+      return Outcome.of(Result.NOT_COMMAND);
     }
     if (ModeCommands.isModeCommand(input)) {
       String before = session.mode.current().name();
@@ -307,11 +321,21 @@ final class CliCommands {
     session.sessions.createFork(session.sessionId, parentId, session.messages.size(), parentId + "_fork",
         session.messages, 1);
     session.restoreMode();
+    session.restoreDelivery();
     session.resetNetworkGrants();
     session.startFreshStrategy();
     session.rewriteSystemPrompt();
     session.savedCount = session.messages.size();
     System.out.println("Forked current transcript into session " + session.sessionId);
+  }
+
+  private static String deliveryStatus(CliSession session) {
+    if (session.delivery == null) return "";
+    var snapshot = session.delivery.snapshot();
+    String roles = session.roleModels == null ? "" : "，" + session.roleModels.rolesSummary().replace('\n', ' ');
+    if (!snapshot.active() && !snapshot.awaitingPathChoice()) return roles;
+    return "，交付=" + snapshot.taskShortName() + "/" + snapshot.stage().label()
+        + "/" + snapshot.docStatus().label() + roles;
   }
 
   private static void renameSession(CliSession session, String title) {

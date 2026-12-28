@@ -126,7 +126,8 @@ public final class SubagentRunner {
         .withHeadless(true)
         .withHookService(parent.hookService())
         .withSupportsImages(parent.supportsImages())
-        .withMaxSteps(parent.maxSteps());
+        .withMaxSteps(parent.maxSteps())
+        .withDeliveryController(parent.deliveryController());
   }
 
   private static String lastAssistant(List<ChatMessage> messages) {

@@ -60,7 +60,11 @@ public final class DefaultTools {
         new GitDiffTool(resolved.gitQueryService()),
         new GitLogTool(resolved.gitQueryService()),
         new PresentPlanTool()));
-    if (explore != null) tools.add(explore);
+    if (explore != null) {
+      tools.add(new RecordDeliveryReviewTool());
+      tools.add(new PresentDeliveryDocTool());
+      tools.add(explore);
+    }
     return new ToolRegistry(tools);
   }
 }

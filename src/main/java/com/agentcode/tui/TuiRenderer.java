@@ -86,6 +86,8 @@ final class TuiRenderer {
       bottomPanel = renderReviewPanel(width, app);
     } else if (app.pendingPlanConfirm() != null) {
       bottomPanel = renderPlanConfirmPanel(width, app);
+    } else if (app.pendingDeliveryConfirm() != null) {
+      bottomPanel = renderDeliveryConfirmPanel(width, app);
     } else if (app.pendingSecretRead() != null) {
       bottomPanel = renderSecretReadPanel(width, app);
     } else if (app.pendingCommandApproval() != null) {
@@ -145,7 +147,8 @@ final class TuiRenderer {
     sb.append("\033[J");
 
     if (app.sessionPicker() == null && app.pendingApproval() == null && app.pendingReview() == null
-        && app.pendingPlanConfirm() == null && app.pendingSecretRead() == null
+        && app.pendingPlanConfirm() == null && app.pendingDeliveryConfirm() == null
+        && app.pendingSecretRead() == null
         && app.pendingCommandApproval() == null) {
       int promptPanelStartRow = lineCount(headerPanel)
           + topTodoLines
@@ -191,6 +194,8 @@ final class TuiRenderer {
     badges.add(metric("sandbox", app.sandboxLabel()));
     badges.add(metric("model", modelName));
     badges.add(metric("protocol", app.protocolName()));
+    String deliveryBadge = deliveryBadge(app);
+    if (!deliveryBadge.isBlank()) badges.add(deliveryBadge);
     badges.add(metric("messages", String.valueOf(app.messageCount())));
     badges.add(metric("tools", String.valueOf(app.toolCount())));
     badges.add(metric("skills", app.skillCount() >= 0 ? String.valueOf(app.skillCount()) : "?"));
@@ -224,6 +229,8 @@ final class TuiRenderer {
     primary.add(metric("sandbox", app.sandboxLabel()));
     primary.add(metric("model", modelName));
     primary.add(metric("protocol", app.protocolName()));
+    String deliveryBadge = deliveryBadge(app);
+    if (!deliveryBadge.isBlank()) primary.add(deliveryBadge);
     sb.append(joinBadgeTokens(primary, termWidth));
     sb.append("\n");
 
@@ -263,6 +270,7 @@ final class TuiRenderer {
         && app.pendingApproval() == null
         && app.pendingReview() == null
         && app.pendingPlanConfirm() == null
+        && app.pendingDeliveryConfirm() == null
         && app.pendingSecretRead() == null
         && app.pendingCommandApproval() == null;
   }
@@ -696,6 +704,20 @@ final class TuiRenderer {
     return PanelRenderer.renderFeedPanel("Plan Confirm", sb.toString(), termWidth, null);
   }
 
+  private String renderDeliveryConfirmPanel(int termWidth, TuiApp app) {
+    var pending = app.pendingDeliveryConfirm();
+    if (pending == null) return "";
+    var sb = new StringBuilder();
+    sb.append(Ansi.YELLOW).append(Ansi.BOLD).append("确认交付").append(Ansi.RESET).append("\n\n");
+    if (pending.request() != null) {
+      sb.append(pending.request().title()).append("\n");
+      sb.append(pending.request().body()).append("\n\n");
+    }
+    sb.append(deliveryConfirmKeys(pending.request() == null ? "document" : pending.request().kind())).append("\n");
+    sb.append(Ansi.DIM).append("按对应数字选择。直接回车视为先停在这里。").append(Ansi.RESET);
+    return PanelRenderer.renderFeedPanel("Delivery Confirm", sb.toString(), termWidth, null);
+  }
+
   private String renderSecretReadPanel(int termWidth, TuiApp app) {
     var pending = app.pendingSecretRead();
     if (pending == null) return "";
@@ -1001,6 +1023,32 @@ final class TuiRenderer {
     int gap = Math.max(1, contentWidth - leftLen - rightLen);
 
     return leftText + " ".repeat(gap) + rightText;
+  }
+
+  private static String deliveryBadge(TuiApp app) {
+    var delivery = app.delivery();
+    if (delivery == null) return "";
+    var snapshot = delivery.snapshot();
+    if (!snapshot.active() && !snapshot.awaitingPathChoice()) return "";
+    String stage = snapshot.awaitingPathChoice() ? "询问路径" : snapshot.stage().label();
+    String task = snapshot.taskShortName() == null || snapshot.taskShortName().isBlank()
+        ? "交付" : snapshot.taskShortName();
+    String value = task + "/" + stage + "/" + snapshot.docStatus().label();
+    if (snapshot.stage() == com.agentcode.delivery.DeliveryStage.ACCEPT
+        && !snapshot.acceptanceItems().isEmpty()) {
+      value += "/" + snapshot.acceptanceItems().size() + "项";
+    }
+    return metric("delivery", value);
+  }
+
+  private static String deliveryConfirmKeys(String kind) {
+    return switch (kind == null ? "document" : kind) {
+      case "path" -> "[1] 进入交付  [2] 按日常处理  [3] 先停在这里";
+      case "resume" -> "[1] 继续上次交付  [2] 开始新任务  [3] 先停在这里";
+      case "baseline" -> "[1] 确认这些文档是本次基线  [2] 先停在阅读";
+      case "accept" -> "[1] 确认完成  [2] 继续处理  [3] 先停在这里";
+      default -> "[1] 确认正式稿  [2] 继续修改  [3] 先停在这里";
+    };
   }
 
   private String renderHeaderStatusLine(int termWidth, TuiApp app) {
