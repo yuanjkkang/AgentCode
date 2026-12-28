@@ -73,10 +73,12 @@ final class CliSession {
   int maxSteps;
   GitCheckpointService checkpointService;
   RepoMapService repoMapService;
+  com.agentcode.context.SymbolIndexService symbolIndexService;
   SessionMcpCatalog mcpCatalog;
   TestRunStore testRunStore;
   SessionStrategyState strategy;
   SessionEditTracker editTracker;
+  com.agentcode.session.EvidenceLedger evidenceLedger;
   ExperienceRecorder experience;
 
   CliSession(Path projectCwd, PermissionManager permissions, AgentLoop loop) {
@@ -107,12 +109,16 @@ final class CliSession {
   void bindStrategyForCurrentSession() {
     strategy = SessionStrategyState.load(new SessionStrategyStore(sessions.sessionDirectory()), sessionId);
     editTracker = SessionEditTracker.load(sessions.sessionDirectory(), sessionId);
+    evidenceLedger = com.agentcode.session.EvidenceLedger.load(
+        sessions.sessionDirectory(), sessionId, workspace == null ? projectCwd : workspace);
     bindExperienceForCurrentSession();
   }
 
   void startFreshStrategy() {
     strategy = SessionStrategyState.load(new SessionStrategyStore(sessions.sessionDirectory()), sessionId);
     editTracker = SessionEditTracker.load(sessions.sessionDirectory(), sessionId);
+    evidenceLedger = com.agentcode.session.EvidenceLedger.load(
+        sessions.sessionDirectory(), sessionId, workspace == null ? projectCwd : workspace);
     bindExperienceForCurrentSession();
   }
 
@@ -169,6 +175,8 @@ final class CliSession {
         // 分叉前尽量把源会话模式写进去，失败时子会话按缺省恢复。
       }
       sessions.createFork(sessionId, source, messages.size(), source + "_fork", messages, 1);
+      com.agentcode.session.EvidenceLedger.fork(
+          sessions.sessionDirectory(), source, sessionId, workspace == null ? projectCwd : workspace);
       restoreMode();
       restoreDelivery();
       resetNetworkGrants();
@@ -238,6 +246,7 @@ final class CliSession {
     Path boundWorkspace = resolveSessionWorkspace(sessionId);
     if (!boundWorkspace.equals(projectCwd)) {
       workspace = boundWorkspace;
+      if (evidenceLedger != null) evidenceLedger.switchWorkspace(boundWorkspace);
       permissions = permissions.rebind(boundWorkspace,
           new com.agentcode.permissions.ConsolePermissionPrompt(),
           mode,
@@ -379,11 +388,13 @@ final class CliSession {
     loop.setProjectMapService(projectMapService);
     loop.setPromptAssembler(promptAssembler);
     loop.setRepoMapService(repoMapService);
+    loop.setSymbolIndexService(symbolIndexService);
     loop.setSessionMcpCatalog(mcpCatalog);
     loop.setSessionStrategyState(strategy);
     loop.setExperienceRecorder(experience);
     loop.setVerifyAfterEdit(true);
     loop.setSessionEditTracker(editTracker);
+    loop.setEvidenceLedger(evidenceLedger);
     if (turnReviewPrompt != null && checkpointService != null) {
       loop.setTurnReviewService(new com.agentcode.tools.TurnReviewService(checkpointService, turnReviewPrompt));
     }

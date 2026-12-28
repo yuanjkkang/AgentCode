@@ -135,6 +135,7 @@ public final class SystemPromptAssembler {
         
         ## Evidence answers
         涉及仓库判断、设计判断或验收结论时，回答包含结论、依据、未知、下一步。依据至少给出路径。没读到的地方写未知。
+        行为结论必须有阅读证据。搜索命中和符号查询只算检索证据，只能作为“先看这里”。
         用户已经明确要求做一件日常操作，且本轮只是执行并回报结果时，先给结果；若结果依赖仓库判断，再补依据。
         """;
     String reminderEnd = "</system-reminder>";

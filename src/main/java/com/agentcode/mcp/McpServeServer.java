@@ -53,7 +53,7 @@ public final class McpServeServer {
     this.mode = new ModeController();
     this.mode.switchIdle(AgentMode.ASK);
     WorkspaceServices services = WorkspaceServices.createDefault(cwd);
-    this.tools = DefaultTools.create(services);
+    this.tools = DefaultTools.createMcp(services);
     this.permissions = new PermissionManager(
         cwd,
         store == null ? new PermissionStore() : store,

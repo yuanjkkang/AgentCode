@@ -78,7 +78,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
   public record Workspace(java.nio.file.Path cwd, RuntimeConfig runtime, ToolRegistry tools,
       ModelAdapter model, PermissionManager permissions, GitCheckpointService checkpointService,
       SystemPromptAssembler promptAssembler, RepoMapService repoMapService,
-      SessionMcpCatalog mcpCatalog) {
+      SessionMcpCatalog mcpCatalog, com.agentcode.context.SymbolIndexService symbolIndexService) {
     public Workspace(java.nio.file.Path cwd, RuntimeConfig runtime, ToolRegistry tools,
         ModelAdapter model, PermissionManager permissions) {
       this(cwd, runtime, tools, model, permissions, new GitCheckpointService());
@@ -93,6 +93,14 @@ public final class AgentCodeWebServer implements AutoCloseable {
         ModelAdapter model, PermissionManager permissions, GitCheckpointService checkpointService,
         SystemPromptAssembler promptAssembler, RepoMapService repoMapService) {
       this(cwd, runtime, tools, model, permissions, checkpointService, promptAssembler, repoMapService, null);
+    }
+
+    public Workspace(java.nio.file.Path cwd, RuntimeConfig runtime, ToolRegistry tools,
+        ModelAdapter model, PermissionManager permissions, GitCheckpointService checkpointService,
+        SystemPromptAssembler promptAssembler, RepoMapService repoMapService,
+        SessionMcpCatalog mcpCatalog) {
+      this(cwd, runtime, tools, model, permissions, checkpointService, promptAssembler, repoMapService,
+          mcpCatalog, null);
     }
   }
 
@@ -109,6 +117,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
   private volatile GitCheckpointService checkpointService;
   private volatile SystemPromptAssembler promptAssembler;
   private volatile RepoMapService repoMapService;
+  private volatile com.agentcode.context.SymbolIndexService symbolIndexService;
   private volatile SessionMcpCatalog mcpCatalog;
   private final WebPermissionBroker permissionBroker = new WebPermissionBroker();
   private final WebFileReviewBroker reviewBroker = new WebFileReviewBroker();
@@ -194,6 +203,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
         : workspace.checkpointService();
     this.promptAssembler = workspace.promptAssembler();
     this.repoMapService = workspace.repoMapService();
+    this.symbolIndexService = workspace.symbolIndexService();
     this.mcpCatalog = workspace.mcpCatalog();
     this.roleModels = new com.agentcode.model.RoleModelRegistry(this.runtime, this.tools, mockFlag, this.model);
     this.projectMapService = new com.agentcode.context.ProjectMapService(this.repoMapService);
@@ -605,6 +615,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
       sessions.createFork(id, parentId, child.forkBoundary, child.title, child.messages, 1,
           child.worktreePath == null ? null : child.worktreePath.toString(), child.gitBranch,
           child.baseCommit);
+      com.agentcode.session.EvidenceLedger.fork(sessions.sessionDirectory(), parentId, id, child.executionCwd);
       restoreMode(child);
       restoreDelivery(child);
     } catch (Exception error) {
@@ -689,11 +700,13 @@ public final class AgentCodeWebServer implements AutoCloseable {
         loop.setCheckpointService(checkpointService);
         loop.setPromptAssembler(promptAssembler);
         loop.setRepoMapService(repoMapService);
+        loop.setSymbolIndexService(symbolIndexService);
         loop.setSessionMcpCatalog(mcpCatalog);
         loop.setSessionStrategyState(c.strategy);
         loop.setExperienceRecorder(c.experience);
         loop.setVerifyAfterEdit(true);
         loop.setSessionEditTracker(c.editTracker);
+        loop.setEvidenceLedger(c.evidenceLedger);
         if (checkpointService != null) {
           loop.setTurnReviewService(new com.agentcode.tools.TurnReviewService(checkpointService,
               com.agentcode.tools.AcceptingTurnReviewPrompt.INSTANCE));
@@ -1412,6 +1425,8 @@ public final class AgentCodeWebServer implements AutoCloseable {
         conversation.id, new ExperienceChainStore(sessions.sessionDirectory()));
     conversation.editTracker = com.agentcode.tool.SessionEditTracker.load(
         sessions.sessionDirectory(), conversation.id);
+    conversation.evidenceLedger = com.agentcode.session.EvidenceLedger.load(
+        sessions.sessionDirectory(), conversation.id, conversation.executionCwd);
   }
 
   private void trace(HttpExchange exchange, String id) throws IOException {
@@ -1477,5 +1492,5 @@ public final class AgentCodeWebServer implements AutoCloseable {
   private static void json(HttpExchange e,JsonNode n)throws IOException{byte[] b=n.toString().getBytes(StandardCharsets.UTF_8);e.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");e.sendResponseHeaders(200,b.length);try(OutputStream o=e.getResponseBody()){o.write(b);}}
   private static void error(HttpExchange e,int status,String message)throws IOException{ObjectNode n=MAPPER.createObjectNode().put("ok",false).put("error",message==null?"error":message);byte[] b=n.toString().getBytes(StandardCharsets.UTF_8);e.getResponseHeaders().set("Content-Type","application/json; charset=utf-8");e.sendResponseHeaders(status,b.length);try(OutputStream o=e.getResponseBody()){o.write(b);}}
   @Override public synchronized void close(){if(server!=null)server.stop(0);permissionBroker.close();reviewBroker.close();planConfirmBroker.close();deliveryConfirmBroker.close();secretReadBroker.close();commandApprovalBroker.close();turns.shutdownNow();scheduler.shutdownNow();for(OutputStream o:subscribers.keySet()){try{o.close();}catch(Exception ignored){}}subscribers.clear();}
-  private final class Conversation { final String id; final ModeController mode = new ModeController(); final SessionNetworkGrants networkGrants = new SessionNetworkGrants(); final TestRunStore testRunStore = new TestRunStore(); String title = "会话"; String parentSessionId; Integer forkBoundary; Path executionCwd=cwd; Path worktreePath; String gitBranch; String baseCommit; String awaitingUserQuestion; List<ChatMessage> messages=new ArrayList<>(); List<JsonNode> trace=new ArrayList<>(); int savedCount=1,turns,toolCalls,errors,compactions,contextTokens; boolean running,titleLocked,worktreeUnavailable,cancelRequested; volatile AgentLoop runningAgentLoop; Instant updatedAt=Instant.now(); SessionStrategyState strategy; ExperienceRecorder experience; com.agentcode.tool.SessionEditTracker editTracker; com.agentcode.delivery.DeliveryController delivery; Conversation(String id){this.id=id;} }
+  private final class Conversation { final String id; final ModeController mode = new ModeController(); final SessionNetworkGrants networkGrants = new SessionNetworkGrants(); final TestRunStore testRunStore = new TestRunStore(); String title = "会话"; String parentSessionId; Integer forkBoundary; Path executionCwd=cwd; Path worktreePath; String gitBranch; String baseCommit; String awaitingUserQuestion; List<ChatMessage> messages=new ArrayList<>(); List<JsonNode> trace=new ArrayList<>(); int savedCount=1,turns,toolCalls,errors,compactions,contextTokens; boolean running,titleLocked,worktreeUnavailable,cancelRequested; volatile AgentLoop runningAgentLoop; Instant updatedAt=Instant.now(); SessionStrategyState strategy; ExperienceRecorder experience; com.agentcode.tool.SessionEditTracker editTracker; com.agentcode.session.EvidenceLedger evidenceLedger; com.agentcode.delivery.DeliveryController delivery; Conversation(String id){this.id=id;} }
 }

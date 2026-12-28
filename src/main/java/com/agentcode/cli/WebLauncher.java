@@ -43,7 +43,8 @@ final class WebLauncher {
       return new AgentCodeWebServer.Workspace(
           assembled.cwd(), assembled.config(), assembled.tools(), assembled.model(),
           assembled.permissions(), assembled.checkpointService(),
-          assembled.promptAssembler(), assembled.repoMapService(), assembled.mcpCatalog());
+          assembled.promptAssembler(), assembled.repoMapService(), assembled.mcpCatalog(),
+          assembled.symbolIndexService());
     };
     try (AgentCodeWebServer webServer = new AgentCodeWebServer(workspaceFactory.create(cwd), workspaceFactory)) {
       webServer.applyMockFlag(mock);

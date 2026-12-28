@@ -39,12 +39,13 @@ class McpServeServerTest {
   }
 
   @Test
-  void toolsListOnlyContainsSevenReadOnlyTools() throws Exception {
+  void toolsListOnlyContainsReadOnlyTools() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-mcp-list");
     JsonNode result = call(cwd, "tools/list", MAPPER.createObjectNode()).path("result");
     List<String> names = new ArrayList<>();
     result.path("tools").forEach(item -> names.add(item.path("name").asText()));
     assertEquals(List.of("list_files", "grep_files", "glob_files", "read_file",
+        "find_definition", "find_references", "find_implementations",
         "git_status", "git_diff", "git_log"), names);
   }
 

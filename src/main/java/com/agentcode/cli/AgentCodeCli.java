@@ -120,6 +120,7 @@ public class AgentCodeCli implements Callable<Integer> {
       TuiApp app = new TuiApp(runtime.tools(), runtime.model(), cwd, maxSteps, runtime.config(),
           runtime.checkpointService(), runtime.promptAssembler(), runtime.repoMapService(),
           runtime.mcpCatalog());
+      app.applySymbolIndexService(runtime.symbolIndexService());
       app.applyMockFlag(mock);
       app.applyStartupMode(launch.mode());
       app.run();
@@ -230,6 +231,7 @@ public class AgentCodeCli implements Callable<Integer> {
     session.maxSteps = maxSteps;
     session.checkpointService = runtime.checkpointService();
     session.repoMapService = runtime.repoMapService();
+    session.symbolIndexService = runtime.symbolIndexService();
     session.mcpCatalog = runtime.mcpCatalog();
     session.roleModels = runtime.roleModels();
     session.projectMapService = runtime.projectMapService();

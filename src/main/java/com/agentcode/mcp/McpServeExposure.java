@@ -10,6 +10,7 @@ public enum McpServeExposure {
 
   private static final Set<String> LISTED = Set.of(
       "list_files", "grep_files", "glob_files", "read_file",
+      "find_definition", "find_references", "find_implementations",
       "git_status", "git_diff", "git_log");
   private static final Set<String> SAVED = Set.of(
       "write_file", "edit_file", "patch_file", "modify_file", "run_command");

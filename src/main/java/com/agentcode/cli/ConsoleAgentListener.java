@@ -53,6 +53,11 @@ final class ConsoleAgentListener implements AgentLoopListener {
   public void onAssistantMessage(String content) {
     if (session.consoleStreamedThisTurn) {
       System.out.println();
+      // 流式先展示模型原文。本轮结束时若循环补了未知路径，再追加同一段补记。
+      if (content != null) {
+        int at = content.indexOf("未知路径：");
+        if (at >= 0) System.out.println(content.substring(at));
+      }
     }
   }
 

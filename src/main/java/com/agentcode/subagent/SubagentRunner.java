@@ -93,6 +93,7 @@ public final class SubagentRunner {
       PathCollector collector = new PathCollector();
       int steps = maxStepsOverride > 0 ? maxStepsOverride : maxSteps;
       AgentLoop loop = new AgentLoop(model, tools, childContext, steps, collector, 200_000);
+      loop.setEvidenceCheckEnabled(false);
       if (hookService != null) {
         loop.setHookService(hookService);
         loop.setRunStopHook(false);
@@ -106,7 +107,7 @@ public final class SubagentRunner {
           new ChatMessage.UserMessage(task)));
       String summary = lastAssistant(messages);
       if (summary.isBlank()) summary = "探索结束，但没有给出摘要。";
-      return formatResult(summary, collector.paths());
+      return formatResult(summary, collector.paths(), collector.readPaths());
     } catch (Exception error) {
       return "探索失败：" + (error.getMessage() == null ? error.toString() : error.getMessage());
     }
@@ -141,6 +142,10 @@ public final class SubagentRunner {
   }
 
   static String formatResult(String summary, List<String> paths) {
+    return formatResult(summary, paths, List.of());
+  }
+
+  static String formatResult(String summary, List<String> paths, List<String> readPaths) {
     StringBuilder out = new StringBuilder();
     out.append("摘要：").append(summary == null ? "" : summary.trim());
     out.append("\n引用路径：");
@@ -151,12 +156,21 @@ public final class SubagentRunner {
         out.append("\n- ").append(path);
       }
     }
+    out.append("\n已读路径：");
+    if (readPaths == null || readPaths.isEmpty()) {
+      out.append("无");
+    } else {
+      for (String path : readPaths) {
+        out.append("\n- ").append(path);
+      }
+    }
     return out.toString();
   }
 
   /** 从子任务成功的读取和搜索里收集路径，不把全文结果带回主会话。 */
   private static final class PathCollector implements AgentLoopListener {
     private final Set<String> paths = new LinkedHashSet<>();
+    private final Set<String> readPaths = new LinkedHashSet<>();
     private String lastTool;
     private JsonNode lastInput;
 
@@ -171,7 +185,10 @@ public final class SubagentRunner {
       if (isError || output == null || output.isBlank()) return;
       if ("read_file".equals(toolName) && lastInput != null) {
         String path = lastInput.path("path").asText("");
-        if (!path.isBlank()) paths.add(path);
+        if (!path.isBlank()) {
+          paths.add(path);
+          readPaths.add(path);
+        }
         return;
       }
       if ("grep_files".equals(toolName)) {
@@ -187,11 +204,46 @@ public final class SubagentRunner {
           if (trimmed.isBlank() || trimmed.startsWith("[")) continue;
           paths.add(trimmed.replace('\\', '/'));
         }
+        return;
+      }
+      if ("find_definition".equals(toolName) || "find_references".equals(toolName)
+          || "find_implementations".equals(toolName)) {
+        collectQueryPaths(output, paths);
       }
     }
 
     List<String> paths() {
       return List.copyOf(paths);
+    }
+
+    List<String> readPaths() {
+      return List.copyOf(readPaths);
+    }
+
+    /** 从查询结果行里抽出相对路径。没有路径的说明行跳过。 */
+    private static void collectQueryPaths(String output, Set<String> paths) {
+      for (String line : output.split("\n")) {
+        String trimmed = line.trim();
+        if (trimmed.isBlank() || trimmed.startsWith("没有找到") || trimmed.startsWith("同名")
+            || trimmed.startsWith("已截断") || trimmed.startsWith("情报") || trimmed.startsWith("当前语言")
+            || trimmed.startsWith("已有定位")) {
+          continue;
+        }
+        String path = pathFromQueryLine(trimmed);
+        if (path != null && !path.isBlank()) paths.add(path);
+      }
+    }
+
+    private static String pathFromQueryLine(String line) {
+      int firstColon = line.indexOf(':');
+      if (firstColon <= 0) return null;
+      String head = line.substring(0, firstColon).trim();
+      int space = head.lastIndexOf(' ');
+      String candidate = space >= 0 ? head.substring(space + 1) : head;
+      if (candidate.contains("/") || candidate.contains(".")) {
+        return candidate.replace('\\', '/');
+      }
+      return null;
     }
   }
 }

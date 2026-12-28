@@ -22,6 +22,7 @@ public final class ToolAccessPolicy {
       "list_mcp_resources", "read_mcp_resource", "list_mcp_prompts", "get_mcp_prompt",
       "ask_user",
       "web_search", "web_fetch",
+      "find_definition", "find_references", "find_implementations",
       "explore");
 
   /** 评估轮允许的阅读工具。网络阅读不在产品规定的阅读范围里。 */
@@ -33,6 +34,7 @@ public final class ToolAccessPolicy {
       "list_skills", "load_skill",
       "list_mcp_resources", "read_mcp_resource", "list_mcp_prompts", "get_mcp_prompt",
       "ask_user",
+      "find_definition", "find_references", "find_implementations",
       "explore");
 
   private ToolAccessPolicy() {

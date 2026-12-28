@@ -41,7 +41,8 @@ final class RuntimeAssembler {
       RepoMapService repoMapService,
       SessionMcpCatalog mcpCatalog,
       RoleModelRegistry roleModels,
-      ProjectMapService projectMapService
+      ProjectMapService projectMapService,
+      com.agentcode.context.SymbolIndexService symbolIndexService
   ) {
   }
 
@@ -49,12 +50,13 @@ final class RuntimeAssembler {
     RuntimeConfig config = ConfigLoader.applyCliOverrides(new ConfigLoader().load(cwd), overrides);
     WorkspaceServices services = WorkspaceServices.createDefault(cwd);
     SessionMcpCatalog mcpCatalog = new SessionMcpCatalog();
-    // 先建不含 explore 的工具表给模型适配器，再装配探索运行器和生产工具表。
-    ToolRegistry bootstrapTools = DefaultTools.create(services, mcpCatalog);
+    // 先建含查询工具、不含 explore 的引导表，再把同一份表交给探索子循环。
+    ToolRegistry bootstrapTools = DefaultTools.createMcp(services, mcpCatalog);
     ModelAdapter model = ModelAdapterFactory.create(config, bootstrapTools, mock);
     RoleModelRegistry roleModels = new RoleModelRegistry(config, bootstrapTools, mock, model);
     ModelAdapter exploreModel = roleModels.adapterFor(ModelRole.EXPLORE);
-    var explore = new com.agentcode.tools.ExploreTool(new com.agentcode.subagent.SubagentRunner(exploreModel, 128));
+    var explore = new com.agentcode.tools.ExploreTool(new com.agentcode.subagent.SubagentRunner(
+        exploreModel, 128, com.agentcode.subagent.SubagentRunner.subagentTools(bootstrapTools)));
     ToolRegistry tools = DefaultTools.create(services, mcpCatalog, explore);
     RepoMapService repoMapService = services.repoMapService();
     ProjectMapService projectMapService = new ProjectMapService(repoMapService);
@@ -66,6 +68,6 @@ final class RuntimeAssembler {
             services.commandSandbox(), true),
         tools, model, services.checkpointService(),
         services.pathRuleService(), services.commandSandbox(), promptAssembler, repoMapService,
-        mcpCatalog, roleModels, projectMapService);
+        mcpCatalog, roleModels, projectMapService, services.symbolIndexService());
   }
 }

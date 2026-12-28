@@ -165,10 +165,12 @@ final class HeadlessRunner {
     session.loop.setProjectMapService(runtime.projectMapService());
     session.loop.setPromptAssembler(runtime.promptAssembler());
     session.loop.setRepoMapService(runtime.repoMapService());
+    session.loop.setSymbolIndexService(runtime.symbolIndexService());
     session.loop.setSessionMcpCatalog(runtime.mcpCatalog());
     session.loop.setSessionStrategyState(session.strategy);
     session.loop.setVerifyAfterEdit(true);
     session.loop.setSessionEditTracker(session.editTracker);
+    session.loop.setEvidenceLedger(session.evidenceLedger);
 
     err.println("sessionId: " + session.sessionId);
     if (resumeTarget != null && !resumeTarget.isBlank() && session.strategy != null) {

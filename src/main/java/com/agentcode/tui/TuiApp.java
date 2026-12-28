@@ -127,6 +127,7 @@ public class TuiApp {
     private final GitCheckpointService checkpointService;
     private final SystemPromptAssembler promptAssembler;
     private final RepoMapService repoMapService;
+    private com.agentcode.context.SymbolIndexService symbolIndexService;
     private final SessionMcpCatalog mcpCatalog;
     private com.agentcode.delivery.DeliveryController delivery;
     private com.agentcode.model.RoleModelRegistry roleModels;
@@ -182,6 +183,7 @@ public class TuiApp {
     String compactNotification;
     SessionStrategyState strategy;
     com.agentcode.tool.SessionEditTracker editTracker;
+    com.agentcode.session.EvidenceLedger evidenceLedger;
     ExperienceRecorder experience;
     /**
      * 输入历史文件，位于用户主目录下的 history.jsonl。
@@ -713,6 +715,11 @@ public class TuiApp {
         this.promptAssembler = promptAssembler;
         this.repoMapService = repoMapService;
         this.mcpCatalog = mcpCatalog;
+    }
+
+    /** 生产装配把共用符号情报交给循环，写文件后才能失效同一份缓存。 */
+    public void applySymbolIndexService(com.agentcode.context.SymbolIndexService symbolIndexService) {
+        this.symbolIndexService = symbolIndexService;
     }
 
     /** 启动参数里的 {@code --mode} 在界面打开后立刻生效，并写入当前会话。 */
@@ -1853,15 +1860,18 @@ public class TuiApp {
         if (sessions == null || sessionId == null) {
             strategy = SessionStrategyState.inMemory(sessionId == null ? "memory" : sessionId);
             editTracker = com.agentcode.tool.SessionEditTracker.inMemory(sessionId == null ? "memory" : sessionId);
+            evidenceLedger = com.agentcode.session.EvidenceLedger.inMemory(cwd);
             return;
         }
         strategy = SessionStrategyState.load(new SessionStrategyStore(sessions.sessionDirectory()), sessionId);
         editTracker = com.agentcode.tool.SessionEditTracker.load(sessions.sessionDirectory(), sessionId);
+        evidenceLedger = com.agentcode.session.EvidenceLedger.load(sessions.sessionDirectory(), sessionId, cwd);
         experience = new ExperienceRecorder(sessionId, new ExperienceChainStore(sessions.sessionDirectory()));
         if (loop != null) {
             loop.setSessionStrategyState(strategy);
             loop.setExperienceRecorder(experience);
             loop.setSessionEditTracker(editTracker);
+            loop.setEvidenceLedger(evidenceLedger);
         }
     }
 
@@ -1994,6 +2004,7 @@ public class TuiApp {
             persistDelivery();
             sessions.createFork(newId, sessionId, messages.size(),
                     forkName == null ? "(untitled)_fork" : forkName, messages, 1);
+            com.agentcode.session.EvidenceLedger.fork(sessions.sessionDirectory(), sessionId, newId, cwd);
             savedCount = messages.size();
             addEntry(new TranscriptEntry.Assistant(nextEntryId++,
                     "Forked " + (forkName != null ? "as \"" + forkName + "\" " : "") + "into session " + newId));
@@ -2759,7 +2770,10 @@ public class TuiApp {
      * 权限提示接到本类的阻塞确认，命令审批也走 TUI 提示。
      */
     private void configureExecutionWorkspace(Path workspace) {
-        cwd = CanonicalPath.resolve(workspace);
+        Path next = CanonicalPath.resolve(workspace);
+        boolean switched = cwd != null && !cwd.equals(next);
+        cwd = next;
+        if (switched && evidenceLedger != null) evidenceLedger.switchWorkspace(cwd);
         permissions = new PermissionManager(cwd, new com.agentcode.permissions.PermissionStore(),
                 new PermissionPrompt() {
                     @Override
@@ -2865,11 +2879,13 @@ public class TuiApp {
         created.setProjectMapService(projectMapService);
         created.setPromptAssembler(promptAssembler);
         created.setRepoMapService(repoMapService);
+        created.setSymbolIndexService(symbolIndexService);
         created.setSessionMcpCatalog(mcpCatalog);
         created.setSessionStrategyState(strategy);
         created.setExperienceRecorder(experience);
         created.setVerifyAfterEdit(true);
         created.setSessionEditTracker(editTracker);
+        created.setEvidenceLedger(evidenceLedger);
         if (checkpointService != null) {
             created.setTurnReviewService(new com.agentcode.tools.TurnReviewService(checkpointService,
                 com.agentcode.tools.AcceptingTurnReviewPrompt.INSTANCE));

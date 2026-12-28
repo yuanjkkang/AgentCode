@@ -10,6 +10,7 @@ import com.agentcode.context.RepoMapRankHint;
 import com.agentcode.context.ProjectMapService;
 import com.agentcode.context.ProjectMapSnapshot;
 import com.agentcode.context.RepoMapService;
+import com.agentcode.context.SymbolIndexService;
 import com.agentcode.context.TokenEstimator;
 import com.agentcode.delivery.DeliveryConfirmChoice;
 import com.agentcode.delivery.DeliveryConfirmDecision;
@@ -40,6 +41,10 @@ import com.agentcode.mode.TurnIntentClassifier;
 import com.agentcode.mcp.McpBackedTool;
 import com.agentcode.mcp.SessionMcpCatalog;
 import com.agentcode.model.ModelAdapter;
+import com.agentcode.session.CheckContext;
+import com.agentcode.session.EvidenceChecker;
+import com.agentcode.session.EvidenceKind;
+import com.agentcode.session.EvidenceLedger;
 import com.agentcode.tool.SessionEditTracker;
 import com.agentcode.tool.TestRunResult;
 import com.agentcode.tool.TestRunStore;
@@ -91,6 +96,7 @@ public class AgentLoop {
   private PlanConfirmPrompt planConfirmPrompt = RejectingPlanConfirmPrompt.INSTANCE;
   private SystemPromptAssembler promptAssembler;
   private RepoMapService repoMapService;
+  private SymbolIndexService symbolIndexService;
   private SessionMcpCatalog mcpCatalog;
   private TestRunStore testRunStore;
   private HookService hookService;
@@ -115,6 +121,8 @@ public class AgentLoop {
   private ProjectMapService projectMapService;
   private boolean projectMapNoticeSent;
   private String deliveryStopMessage;
+  private EvidenceLedger evidenceLedger;
+  private boolean evidenceCheckEnabled = true;
 
   public AgentLoop(ModelAdapter model, ToolRegistry tools, ToolContext toolContext, int maxSteps) {
     this(model, tools, toolContext, maxSteps, AgentLoopListener.NOOP, DEFAULT_CONTEXT_WINDOW);
@@ -273,6 +281,22 @@ public class AgentLoop {
     this.repoMapService = repoMapService;
   }
 
+  /** 注入与查询工具共用的符号情报。未注入时尝试从已注册查询工具取出。 */
+  public void setSymbolIndexService(SymbolIndexService symbolIndexService) {
+    this.symbolIndexService = symbolIndexService;
+  }
+
+  /** 注入本会话阅读证据。未注入时不记录、不核对。 */
+  public void setEvidenceLedger(EvidenceLedger evidenceLedger) {
+    this.evidenceLedger = evidenceLedger;
+    if (toolContext != null) toolContext = toolContext.withEvidenceLedger(evidenceLedger);
+  }
+
+  /** 子循环关闭结论核对。主循环保持核对。 */
+  public void setEvidenceCheckEnabled(boolean evidenceCheckEnabled) {
+    this.evidenceCheckEnabled = evidenceCheckEnabled;
+  }
+
   /** 注入本轮测试结果存储。未注入时保持第三期行为，不记录测试。 */
   public void setTestRunStore(TestRunStore testRunStore) {
     this.testRunStore = testRunStore;
@@ -372,17 +396,53 @@ public class AgentLoop {
     this.projectMapService = projectMapService;
   }
 
-  /** 写文件或跑命令成功后立刻失效摘要，后续请求重新扫描。 */
+  /** 写文件或跑命令成功后立刻失效摘要和符号情报，后续请求重新扫描。 */
   private void invalidateRepoMapIfNeeded(String toolName, ToolResult result) {
-    if (repoMapService == null || result == null || !result.ok()) return;
-    if (toolName == null) return;
+    if (result == null || !result.ok() || toolName == null) return;
     switch (toolName) {
       case "write_file", "edit_file", "patch_file", "modify_file",
           "undo", "undo_all", "checkpoint_restore",
-          "run_command", "background_tasks" -> repoMapService.invalidate(toolContext.cwd());
+          "run_command", "background_tasks" -> {
+        if (repoMapService != null) repoMapService.invalidate(toolContext.cwd());
+        SymbolIndexService index = resolvedSymbolIndex();
+        if (index != null) index.invalidate(toolContext.cwd());
+        invalidateEvidenceAfterWrite(toolName);
+      }
       default -> {
       }
     }
+  }
+
+  /** 查询前若需要重建情报，先通知三端同一句进度。 */
+  private void noteSymbolIndexProgress(String toolName) {
+    if (!isSymbolQuery(toolName)) return;
+    SymbolIndexService index = resolvedSymbolIndex();
+    if (index == null || toolContext == null || toolContext.cwd() == null) return;
+    if (index.needsRebuild(toolContext.cwd())) {
+      listener.onProgressMessage(SymbolIndexService.BUILDING_NOTICE);
+    }
+  }
+
+  private void noteSymbolIndexFailure(String toolName, ToolResult result) {
+    if (!isSymbolQuery(toolName) || result == null || result.output() == null) return;
+    if (result.output().contains(SymbolIndexService.UNAVAILABLE_NOTICE)
+        || result.output().startsWith("情报暂不可用")) {
+      listener.onProgressMessage(SymbolIndexService.UNAVAILABLE_NOTICE);
+    }
+  }
+
+  private SymbolIndexService resolvedSymbolIndex() {
+    if (symbolIndexService != null) return symbolIndexService;
+    if (tools == null) return null;
+    var tool = tools.find("find_definition");
+    if (tool instanceof com.agentcode.tools.SymbolQueryTool query) return query.index();
+    return null;
+  }
+
+  private static boolean isSymbolQuery(String toolName) {
+    return "find_definition".equals(toolName)
+        || "find_references".equals(toolName)
+        || "find_implementations".equals(toolName);
   }
 
   /** 每步先刷新系统提示，再进入压缩和模型调用。 */
@@ -496,9 +556,10 @@ public class AgentLoop {
       state.messages.add(new ChatMessage.UserMessage("Continue from your progress update with the next concrete step."));
       return Optional.empty();
     }
-    listener.onAssistantMessage(content);
-    recordExperienceText(content);
-    state.messages.add(new ChatMessage.AssistantMessage(content, assistant.usage(), false));
+    String checked = checkFinalAnswer(content, state);
+    listener.onAssistantMessage(checked);
+    recordExperienceText(checked);
+    state.messages.add(new ChatMessage.AssistantMessage(checked, assistant.usage(), false));
     return finishOrContinueAfterVerify(state, true);
   }
 
@@ -567,8 +628,10 @@ public class AgentLoop {
       listener.onToolStart(call.toolName(), call.input());
       turnToolCalls++;
       emitTurnActivity("running_tool", call.toolName());
+      noteSymbolIndexProgress(call.toolName());
       ToolContext callContext = toolContext.withTurnId(state.turnId).withToolCallId(call.id())
           .withTurnIntent(state.intent);
+      if (evidenceLedger != null) callContext = callContext.withEvidenceLedger(evidenceLedger);
       if (testRunStore != null) callContext = callContext.withTestRunStore(testRunStore);
       if (hookService != null) callContext = callContext.withHookService(hookService);
       if (currentAdapter().supportsImages()) callContext = callContext.withSupportsImages(true);
@@ -600,6 +663,8 @@ public class AgentLoop {
         if (hookService != null) hookService.setAllowWorkspaceWrite(hookMayWriteWorkspace());
       }
       invalidateRepoMapIfNeeded(call.toolName(), result);
+      noteSymbolIndexFailure(call.toolName(), result);
+      recordEvidence(state, call, result);
       listener.onToolResult(call.toolName(), result.output(), !result.ok());
       if (sessionStrategyState != null && !skipFailedTestToolCount(call, result, testsBefore)) {
         sessionStrategyState.recordToolResult(result.ok());
@@ -1084,10 +1149,131 @@ public class AgentLoop {
     private boolean resetRemainingAfterPlanConfirm;
     private TurnIntent intent = TurnIntent.WORK;
     private int consecutiveEmptyGreps;
+    private boolean usedReadingTools;
+    private boolean wroteFiles;
 
     private TurnState(List<ChatMessage> messages, String turnId) {
       this.messages = messages;
       this.turnId = turnId;
+    }
+  }
+
+  private String checkFinalAnswer(String content, TurnState state) {
+    EvidenceLedger ledger = resolvedLedger();
+    if (!evidenceCheckEnabled || ledger == null) return content;
+    boolean deliveryActive = deliveryController != null && deliveryController.snapshot().active();
+    boolean dailyWriteOnly = state.wroteFiles && !state.usedReadingTools
+        && state.intent != TurnIntent.ANSWER && !deliveryActive
+        && (content == null || !(content.contains("结论") || content.contains("依据")
+            || content.contains("未知") || content.contains("下一步")));
+    CheckContext context = new CheckContext(
+        state.intent == TurnIntent.ANSWER, deliveryActive, state.usedReadingTools, dailyWriteOnly);
+    String checked = EvidenceChecker.apply(content, ledger, toolContext.cwd(), context);
+    ledger.save();
+    return checked;
+  }
+
+  private EvidenceLedger resolvedLedger() {
+    if (evidenceLedger != null) return evidenceLedger;
+    return toolContext == null ? null : toolContext.evidenceLedger();
+  }
+
+  private void recordEvidence(TurnState state, ToolCall call, ToolResult result) {
+    EvidenceLedger ledger = resolvedLedger();
+    if (ledger == null || result == null || !result.ok() || call == null) return;
+    String toolName = call.toolName();
+    if ("read_file".equals(toolName)) {
+      String path = call.input() == null ? "" : call.input().path("path").asText("");
+      ledger.record(toolContext.cwd(), path, EvidenceKind.READ);
+      state.usedReadingTools = true;
+      return;
+    }
+    if ("grep_files".equals(toolName)) {
+      state.usedReadingTools = true;
+      recordSearchHits(ledger, result.output(), EvidenceKind.SEARCH);
+      return;
+    }
+    if (isSymbolQuery(toolName)) {
+      state.usedReadingTools = true;
+      recordQueryHits(ledger, toolName, result.output());
+      return;
+    }
+    if ("explore".equals(toolName)) {
+      state.usedReadingTools = true;
+      recordExploreEvidence(ledger, result.output());
+      return;
+    }
+    if ("write_file".equals(toolName) || "edit_file".equals(toolName)
+        || "patch_file".equals(toolName) || "modify_file".equals(toolName)) {
+      String path = call.input() == null ? "" : call.input().path("path").asText("");
+      if (path.isBlank() && call.input() != null) path = call.input().path("file_path").asText("");
+      ledger.record(toolContext.cwd(), path, EvidenceKind.WRITE);
+      state.wroteFiles = true;
+    }
+  }
+
+  private void recordSearchHits(EvidenceLedger ledger, String output, EvidenceKind kind) {
+    if (output == null || output.startsWith("没有匹配")) return;
+    for (String line : output.split("\n")) {
+      int colon = line.indexOf(':');
+      if (colon <= 0) continue;
+      ledger.record(toolContext.cwd(), line.substring(0, colon).replace('\\', '/'), kind);
+    }
+  }
+
+  private void recordQueryHits(EvidenceLedger ledger, String toolName, String output) {
+    if (output == null || output.startsWith("没有找到") || output.startsWith("情报暂不可用")) return;
+    for (String line : output.split("\n")) {
+      String path = pathFromQueryLine(toolName, line.trim());
+      if (path != null) ledger.record(toolContext.cwd(), path, EvidenceKind.QUERY);
+    }
+  }
+
+  private void recordExploreEvidence(EvidenceLedger ledger, String output) {
+    if (output == null || output.startsWith("探索失败")) return;
+    List<String> reads = sectionPaths(output, "已读路径：");
+    List<String> cited = sectionPaths(output, "引用路径：");
+    ledger.recordExploreReads(toolContext.cwd(), reads, List.of());
+    for (String path : cited) {
+      if (!reads.contains(path)) ledger.record(toolContext.cwd(), path, EvidenceKind.SEARCH);
+    }
+  }
+
+  private static List<String> sectionPaths(String output, String header) {
+    List<String> paths = new ArrayList<>();
+    int start = output.indexOf(header);
+    if (start < 0) return paths;
+    String rest = output.substring(start + header.length());
+    int next = rest.indexOf("\n已读路径：");
+    if (next >= 0) rest = rest.substring(0, next);
+    for (String line : rest.split("\n")) {
+      String trimmed = line.trim();
+      if (trimmed.startsWith("- ")) paths.add(trimmed.substring(2).replace('\\', '/'));
+    }
+    return paths;
+  }
+
+  private static String pathFromQueryLine(String toolName, String line) {
+    if (line.isBlank() || line.startsWith("没有找到") || line.startsWith("同名")
+        || line.startsWith("已截断") || line.startsWith("情报") || line.startsWith("当前语言")
+        || line.startsWith("已有定位")) {
+      return null;
+    }
+    int colon = line.indexOf(':');
+    if (colon <= 0) return null;
+    String head = line.substring(0, colon).trim();
+    if ("find_references".equals(toolName)) return head.replace('\\', '/');
+    int space = head.lastIndexOf(' ');
+    String candidate = space >= 0 ? head.substring(space + 1) : head;
+    return candidate.replace('\\', '/');
+  }
+
+  private void invalidateEvidenceAfterWrite(String toolName) {
+    EvidenceLedger ledger = resolvedLedger();
+    if (ledger == null) return;
+    if ("undo".equals(toolName) || "undo_all".equals(toolName) || "checkpoint_restore".equals(toolName)
+        || "run_command".equals(toolName) || "background_tasks".equals(toolName)) {
+      ledger.switchWorkspace(toolContext.cwd());
     }
   }
 
