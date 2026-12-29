@@ -33,6 +33,8 @@ final class TuiRenderer {
   private final Terminal terminal;
   private final Writer writer;
   private final int contextWindow;
+  private int transcriptWidth;
+  private int renderedTranscriptWidth;
 
   TuiRenderer(Terminal terminal, Writer writer, int contextWindow) {
     this.terminal = terminal;
@@ -283,6 +285,7 @@ final class TuiRenderer {
 
   private String buildTranscriptBody(int termWidth, int maxLines, TuiApp app) {
     int transcriptBudget = Math.max(1, maxLines);
+    transcriptWidth = termWidth;
     var lines = wrapDisplayLines(renderTranscriptLines(app), Math.max(1, termWidth - 4));
     if (lines.isEmpty()) {
       lines = List.of("Type /help for commands.");
@@ -361,9 +364,13 @@ final class TuiRenderer {
   }
 
   List<String> renderTranscriptLines(TuiApp app) {
-    if (!app.hasPinnedProgress() && !app.isTranscriptDirty() && app.cachedRenderLines() != null) {
+    // 表格按宽度排版，终端或侧栏宽度变化后缓存的行不能再用。
+    int width = markdownWidth();
+    if (!app.hasPinnedProgress() && !app.isTranscriptDirty() && app.cachedRenderLines() != null
+        && width == renderedTranscriptWidth) {
       return app.cachedRenderLines();
     }
+    renderedTranscriptWidth = width;
 
     var lines = new ArrayList<String>();
     List<TranscriptEntry> snapshot = app.transcriptSnapshot();
@@ -414,6 +421,13 @@ final class TuiRenderer {
       app.setTranscriptDirty(false);
     }
     return lines;
+  }
+
+  /** 扣除折行预留的 4 格和行首标记的 2 格。 */
+  private int markdownWidth() {
+    int available = transcriptWidth > 0 ? transcriptWidth
+        : terminal == null ? com.agentcode.render.TerminalMarkdownRenderer.DEFAULT_WIDTH : termWidth();
+    return Math.max(1, available - 6);
   }
 
   private boolean isActivityEntry(TranscriptEntry entry) {
@@ -694,7 +708,7 @@ final class TuiRenderer {
     var sb = new StringBuilder();
     sb.append(Ansi.YELLOW).append(Ansi.BOLD).append("确认计划").append(Ansi.RESET).append("\n\n");
     String planText = pending.request().planText() == null ? "" : pending.request().planText();
-    sb.append(planText).append("\n\n");
+    sb.append(MarkdownRenderer.render(planText, Math.max(1, termWidth - 1))).append("\n\n");
     sb.append(com.agentcode.mode.PlanConfirmNotes.text()).append("\n\n");
     sb.append("[1] 确认并开始执行\n");
     sb.append("[2] 确认并本轮允许编辑\n");
@@ -1072,7 +1086,7 @@ final class TuiRenderer {
         String body = a.body();
         boolean isError = body != null
             && (body.startsWith("Error:") || body.startsWith("error:") || body.startsWith("Error\n"));
-        yield renderAssistantTranscriptBlock(MarkdownRenderer.render(body), isError);
+        yield renderAssistantTranscriptBlock(MarkdownRenderer.render(body, markdownWidth()), isError);
       }
       case TranscriptEntry.Status s ->
           Ansi.YELLOW + s.body() + Ansi.RESET;
@@ -1229,7 +1243,7 @@ final class TuiRenderer {
         String labelColor = isError ? Ansi.RED : Ansi.GREEN;
         yield Ansi.GRAY + "┄".repeat(Math.max(12, Math.min(72, termWidth() - 8))) + Ansi.RESET + "\n"
             + labelColor + Ansi.BOLD + "assistant" + Ansi.RESET + "\n"
-            + indentBlock(MarkdownRenderer.render(body));
+            + indentBlock(MarkdownRenderer.render(body, markdownWidth()));
       }
       case TranscriptEntry.Status s ->
           Ansi.YELLOW + s.body() + Ansi.RESET;

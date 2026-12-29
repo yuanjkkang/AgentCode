@@ -109,6 +109,15 @@ public final class HookService {
     this.allowWorkspaceWrite = allowWorkspaceWrite;
   }
 
+  /** 该工具是否配置了前置或后置钩子。钩子可能有副作用，这类调用不并行。 */
+  public boolean hasToolHooks(String toolName) {
+    return !matching(pre, toolName).isEmpty() || !matching(post, toolName).isEmpty();
+  }
+
+  public boolean hasAnyToolHooks() {
+    return !pre.isEmpty() || !post.isEmpty();
+  }
+
   public HookDecision preToolUse(String toolName, JsonNode toolInput, Path cwd) {
     for (HookSpec spec : matching(pre, toolName)) {
       RunResult result = run(HookEvent.PRE_TOOL_USE, spec, toolName, toolInput, cwd);

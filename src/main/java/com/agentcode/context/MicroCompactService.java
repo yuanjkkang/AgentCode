@@ -13,6 +13,9 @@ public final class MicroCompactService {
   private static final Set<String> COMPACTABLE_TOOLS = Set.of(
       "read_file",
       "grep_files",
+      "find_definition",
+      "find_references",
+      "find_implementations",
       "glob_files",
       "list_files",
       "run_command",

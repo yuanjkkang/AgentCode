@@ -1,5 +1,11 @@
 package com.agentcode.core;
 
+import com.agentcode.config.EffortFallbackState;
+import com.agentcode.config.ReasoningEffort;
+import com.agentcode.evaluation.TurnMetricsRecorder;
+import com.agentcode.instructions.ResponseSurface;
+import com.agentcode.model.ModelCallOptions;
+import com.agentcode.tool.TurnCallScope;
 import com.agentcode.evaluation.SessionStrategyState;
 import com.agentcode.evaluation.StrategySnapshot;
 import com.agentcode.reflection.ExperienceRecorder;
@@ -125,6 +131,16 @@ public class AgentLoop {
   private String deliveryStopMessage;
   private EvidenceLedger evidenceLedger;
   private boolean evidenceCheckEnabled = true;
+  private ReasoningEffort configuredEffort = ReasoningEffort.DEFAULT;
+  private EffortFallbackState effortFallback = new EffortFallbackState();
+  private ModelCallOptions callOptions;
+  private TurnCallScope callScope;
+  private TurnCallScope parentScope;
+  private boolean nested;
+  private ResponseSurface responseSurface;
+  private TurnMetricsRecorder metrics;
+  private long contextWaitMillis;
+  private boolean turnCompacted;
 
   public AgentLoop(ModelAdapter model, ToolRegistry tools, ToolContext toolContext, int maxSteps) {
     this(model, tools, toolContext, maxSteps, AgentLoopListener.NOOP, DEFAULT_CONTEXT_WINDOW);
@@ -153,6 +169,104 @@ public class AgentLoop {
    */
   public List<ChatMessage> runTurn(List<ChatMessage> initialMessages) throws Exception {
     TurnState state = prepareTurn(initialMessages);
+    callOptions = null;
+    callScope = nested ? parentScope : new TurnCallScope(configuredEffort, effortFallback);
+    TurnMetricsRecorder recorder = metrics;
+    if (recorder == null) return runPreparedTurn(state);
+    recorder.begin(state.turnId, configuredEffort.protocolValue());
+    List<ChatMessage> finished = null;
+    try {
+      finished = runPreparedTurn(state);
+      return finished;
+    } finally {
+      recorder.finish(finished == null ? null : lastAssistantOfTurn(finished), callScope.nestedModelCalls());
+    }
+  }
+
+  private String lastAssistantOfTurn(List<ChatMessage> messages) {
+    // 压缩会让起始下标失效，因此同时以最后一条真实用户消息为界。
+    int floor = Math.min(turnStartIndex, messages.size());
+    for (int i = messages.size() - 1; i >= 0; i--) {
+      ChatMessage message = messages.get(i);
+      if (message instanceof ChatMessage.UserMessage user && turnTaskText.equals(user.content())) return null;
+      if (message instanceof ChatMessage.AssistantMessage assistant) {
+        return i >= floor || turnCompacted ? assistant.content() : null;
+      }
+    }
+    return null;
+  }
+
+  /** 注入推理强度和会话级回退状态。未注入时不发送强度设置。 */
+  public void setEffortSettings(ReasoningEffort effort, EffortFallbackState fallback) {
+    this.configuredEffort = effort == null ? ReasoningEffort.DEFAULT : effort;
+    this.effortFallback = fallback == null ? new EffortFallbackState() : fallback;
+  }
+
+  /** 把本循环标为探索子循环。 */
+  public void setNestedCallScope(TurnCallScope scope) {
+    this.nested = true;
+    this.parentScope = scope;
+    if (scope != null) setEffortSettings(scope.effort(), scope.fallback());
+  }
+
+  /** 注入呈现环境。未注入时不追加格式引导。 */
+  public void setResponseSurface(ResponseSurface surface) {
+    this.responseSurface = surface;
+  }
+
+  /** 注入耗时统计。未注入时不采集。 */
+  public void setTurnMetricsRecorder(TurnMetricsRecorder recorder) {
+    boolean first = this.metrics == null;
+    this.metrics = recorder;
+    if (recorder == null || !first || toolContext == null) return;
+    var review = toolContext.fileReviewPrompt();
+    var secret = toolContext.secretReadPrompt();
+    toolContext = toolContext
+        .withFileReviewPrompt(request -> timedContextPrompt(() -> review.review(request)))
+        .withSecretReadPrompt(request -> timedContextPrompt(() -> secret.confirm(request)));
+  }
+
+  private <T> T timedContextPrompt(java.util.function.Supplier<T> ask) {
+    long start = System.currentTimeMillis();
+    try {
+      return ask.get();
+    } finally {
+      contextWaitMillis += System.currentTimeMillis() - start;
+    }
+  }
+
+  private long promptWaitMillis() {
+    var permissions = toolContext == null ? null : toolContext.permissions();
+    return contextWaitMillis + (permissions == null ? 0 : permissions.promptWaitMillis());
+  }
+
+  private void recordToolTime(long started, long waitedBefore) {
+    if (metrics != null) metrics.recordTool(System.currentTimeMillis() - started, promptWaitMillis() - waitedBefore);
+  }
+
+  private void recordWait(long millis) {
+    if (metrics != null) metrics.recordWait(millis);
+  }
+
+  private void drainNotices() {
+    if (!nested && callScope != null) callScope.drainNotices(listener::onModelNotice);
+  }
+
+  private AgentStep nextStep(ModelAdapter adapter, List<ChatMessage> messages) throws Exception {
+    if (callOptions == null) {
+      // 在首次请求前计算，此时续做等选择已经完成。
+      ModeController mode = toolContext == null ? null : toolContext.modeController();
+      ReasoningEffort effort = nested ? EffortPolicy.forExplore(configuredEffort)
+          : EffortPolicy.resolve(configuredEffort, turnTaskText, currentTurnIntent,
+              mode == null ? null : mode.current(),
+              deliveryController != null && deliveryController.snapshot().active());
+      callOptions = new ModelCallOptions(effort, configuredEffort, effortFallback);
+      if (metrics != null) metrics.setEffort(effort.protocolValue());
+    }
+    return adapter.next(requestMessages(messages), listener, visibleTools(), callOptions);
+  }
+
+  private List<ChatMessage> runPreparedTurn(TurnState state) throws Exception {
     if (deliveryStopMessage != null && !deliveryStopMessage.isBlank()) {
       state.messages.add(new ChatMessage.AssistantMessage(deliveryStopMessage));
       return finishTurn(state.messages);
@@ -476,6 +590,7 @@ public class AgentLoop {
   private TurnState prepareTurn(List<ChatMessage> initialMessages) {
     List<ChatMessage> messages = new ArrayList<>(initialMessages);
     turnStartIndex = messages.size();
+    turnCompacted = false;
     createCheckpointIfConfigured();
     if (testRunStore != null) testRunStore.beginTurn();
     if (sessionStrategyState != null) sessionStrategyState.beginTurn();
@@ -528,6 +643,7 @@ public class AgentLoop {
         state.messages, DEFAULT_COMPACT_TAIL_MESSAGES, contextWindow, toolContext.cwd(), sessionModel());
     if (compact.summary() == null) return;
     state.messages = new ArrayList<>(compact.messages());
+    turnCompacted = true;
     listener.onAutoCompact(compact);
     if (sessionStrategyState != null) sessionStrategyState.recordAutoCompact();
     listener.onContextStats(TokenEstimator.compute(state.messages, contextWindow));
@@ -615,6 +731,7 @@ public class AgentLoop {
     }
 
     List<ChatMessage.ToolResultMessage> budgetedResults = toolResultStorage.applyBatchBudget(batch.pendingResults);
+    recordContextEvidence(state, batch, budgetedResults);
     Optional<List<ChatMessage>> finished;
     if (toolCalls.rawContent() != null) {
       state.messages.add(new ChatMessage.AssistantRawMessage(toolCalls.rawContent(), toolCalls.usage()));
@@ -655,29 +772,22 @@ public class AgentLoop {
       return runExploreBatch(state, toolCalls);
     }
     ToolBatchResult batch = new ToolBatchResult();
-    for (ToolCall call : toolCalls.calls()) {
-      if (cancelled) {
-        appendInterrupted(state.messages);
-        batch.interrupted = true;
-        return batch;
+    List<ToolCall> calls = toolCalls.calls();
+    int index = 0;
+    while (index < calls.size()) {
+      if (cancelled) return interrupt(state, batch);
+      int end = ReadOnlyBatchRunner.segmentEnd(index, calls.size(), i -> canRunInParallel(state, calls.get(i)));
+      if (end - index >= 2) {
+        if (!runParallelSegment(state, batch, calls.subList(index, end))) return interrupt(state, batch);
+        if (batch.stoppedForUser) break;
+        index = end;
+        continue;
       }
-      listener.onToolStart(call.toolName(), call.input());
-      turnToolCalls++;
-      emitTurnActivity("running_tool", call.toolName());
-      noteSymbolIndexProgress(call.toolName());
-      ToolContext callContext = toolContext.withTurnId(state.turnId).withToolCallId(call.id())
-          .withTurnIntent(state.intent);
-      if (evidenceLedger != null) callContext = callContext.withEvidenceLedger(evidenceLedger);
-      if (testRunStore != null) callContext = callContext.withTestRunStore(testRunStore);
-      if (hookService != null) callContext = callContext.withHookService(hookService);
-      if (currentAdapter().supportsImages()) callContext = callContext.withSupportsImages(true);
-      callContext = callContext.withMaxSteps(maxSteps);
-      int testsBefore = testRunStore == null ? 0 : testRunStore.thisTurnCount();
-      boolean exploring = "explore".equals(call.toolName());
-      if (exploring) {
-        String goal = call.input() == null ? "" : call.input().path("goal").asText("");
-        listener.onExploreStart(goal);
-      }
+      ToolCall call = calls.get(index++);
+      ToolContext callContext = callContext(state, call);
+      int testsBefore = beginCall(call, true);
+      long started = System.currentTimeMillis();
+      long waitedBefore = promptWaitMillis();
       ToolResult result;
       if (hookService != null) {
         HookDecision pre = hookService.preToolUse(call.toolName(), call.input(), callContext.cwd());
@@ -693,51 +803,195 @@ public class AgentLoop {
       } else {
         result = executeTool(call.toolName(), call.input(), callContext, state);
       }
-      if (exploring) {
-        listener.onExploreEnd(result == null ? "" : result.output());
-        // 子循环是只读的，会把共享钩子改成禁写。主循环必须按本轮模式恢复。
-        if (hookService != null) hookService.setAllowWorkspaceWrite(hookMayWriteWorkspace());
-      }
-      invalidateRepoMapIfNeeded(call.toolName(), result);
-      if (result != null && result.ok() && mayChangeWorkspace(call.toolName())) {
-        state.searchResults.clear();
-        state.changedWorkspace = true;
-      }
-      noteSymbolIndexFailure(call.toolName(), result);
-      recordEvidence(state, call, result);
-      listener.onToolResult(call.toolName(), result.output(), !result.ok());
-      if (sessionStrategyState != null && !skipFailedTestToolCount(call, result, testsBefore)) {
-        sessionStrategyState.recordToolResult(result.ok());
-      }
-      notifyTestResultIfRecorded(testsBefore);
-      noteTurnProgress(call.toolName(), call.input(), result, testsBefore);
-      noteSearchOutcome(state, call.toolName(), result);
-      emitTurnActivity("waiting_model", "");
-      batch.executed.add(new ExecutedToolResult(call, result));
-      batch.pendingResults.add(
-          new ChatMessage.ToolResultMessage(
-              call.id(),
-              call.toolName(),
-              result.output(),
-              !result.ok(),
-              metadataOnly(result.attachments())));
-      if (result.awaitUser()) {
-        batch.stoppedForUser = true;
-        break;
-      }
-      if ("present_plan".equals(call.toolName()) && result.ok()) {
-        // 计划正文先写入结果；确认后再改成用户选择。同一批后续工具不再执行。
-        batch.planText = result.output();
-        batch.planCallId = call.id();
-        break;
-      }
-      if ("present_delivery_doc".equals(call.toolName()) && result.ok()) {
-        batch.deliveryDocText = result.output();
-        batch.deliveryDocCallId = call.id();
-        break;
-      }
+      recordToolTime(started, waitedBefore);
+      drainNotices();
+      if (settleCall(state, batch, call, result, testsBefore)) break;
     }
     return batch;
+  }
+
+  private ToolBatchResult interrupt(TurnState state, ToolBatchResult batch) {
+    appendInterrupted(state.messages);
+    batch.interrupted = true;
+    return batch;
+  }
+
+  private ToolContext callContext(TurnState state, ToolCall call) {
+    ToolContext callContext = toolContext.withTurnId(state.turnId).withToolCallId(call.id())
+        .withTurnIntent(state.intent).withTurnCallScope(callScope);
+    if (evidenceLedger != null) callContext = callContext.withEvidenceLedger(evidenceLedger);
+    if (testRunStore != null) callContext = callContext.withTestRunStore(testRunStore);
+    if (hookService != null) callContext = callContext.withHookService(hookService);
+    if (currentAdapter().supportsImages()) callContext = callContext.withSupportsImages(true);
+    return callContext.withMaxSteps(maxSteps);
+  }
+
+  /** 执行前的公共处理。并行段已统一报告过进度，结算时不再重复。 */
+  private int beginCall(ToolCall call, boolean serial) {
+    listener.onToolStart(call.toolName(), call.input());
+    turnToolCalls++;
+    if (serial) {
+      emitTurnActivity("running_tool", call.toolName());
+      noteSymbolIndexProgress(call.toolName());
+    }
+    if ("explore".equals(call.toolName())) {
+      String goal = call.input() == null ? "" : call.input().path("goal").asText("");
+      listener.onExploreStart(goal);
+    }
+    return testRunStore == null ? 0 : testRunStore.thisTurnCount();
+  }
+
+  /** 执行后的公共处理，只在循环线程上按原顺序调用。返回 true 表示本批到此为止。 */
+  private boolean settleCall(TurnState state, ToolBatchResult batch, ToolCall call, ToolResult result,
+      int testsBefore) {
+    if ("explore".equals(call.toolName())) {
+      listener.onExploreEnd(result == null ? "" : result.output());
+      // 子循环是只读的，会把共享钩子改成禁写。主循环必须按本轮模式恢复。
+      if (hookService != null) hookService.setAllowWorkspaceWrite(hookMayWriteWorkspace());
+    }
+    invalidateRepoMapIfNeeded(call.toolName(), result);
+    if (result != null && result.ok() && mayChangeWorkspace(call.toolName())) {
+      state.searchResults.clear();
+      state.changedWorkspace = true;
+    }
+    noteSymbolIndexFailure(call.toolName(), result);
+    recordEvidence(state, call, result);
+    listener.onToolResult(call.toolName(), result.output(), !result.ok());
+    if (sessionStrategyState != null && !skipFailedTestToolCount(call, result, testsBefore)) {
+      sessionStrategyState.recordToolResult(result.ok());
+    }
+    notifyTestResultIfRecorded(testsBefore);
+    noteTurnProgress(call.toolName(), call.input(), result, testsBefore);
+    noteSearchOutcome(state, call.toolName(), result);
+    emitTurnActivity("waiting_model", "");
+    batch.executed.add(new ExecutedToolResult(call, result));
+    batch.pendingResults.add(
+        new ChatMessage.ToolResultMessage(
+            call.id(),
+            call.toolName(),
+            result.output(),
+            !result.ok(),
+            metadataOnly(result.attachments())));
+    if (result.awaitUser()) {
+      batch.stoppedForUser = true;
+      return true;
+    }
+    if ("present_plan".equals(call.toolName()) && result.ok()) {
+      // 计划正文先写入结果；确认后再改成用户选择。同一批后续工具不再执行。
+      batch.planText = result.output();
+      batch.planCallId = call.id();
+      return true;
+    }
+    if ("present_delivery_doc".equals(call.toolName()) && result.ok()) {
+      batch.deliveryDocText = result.output();
+      batch.deliveryDocCallId = call.id();
+      return true;
+    }
+    return false;
+  }
+
+  /** 会被拒绝或带钩子的调用留给串行路径，保证行为不变。 */
+  private boolean canRunInParallel(TurnState state, ToolCall call) {
+    if (call == null || toolContext == null) return false;
+    String name = call.toolName();
+    ToolDefinition tool = tools.find(name);
+    boolean mcpReadOnly = false;
+    if (tool == null && mcpCatalog != null) {
+      tool = mcpCatalog.find(toolContext.cwd(), name);
+      mcpReadOnly = tool instanceof McpBackedTool backed && backed.readOnly();
+    }
+    if (tool == null) return false;
+    if (hookService != null && (hookService.hasToolHooks(name)
+        || ("explore".equals(name) && hookService.hasAnyToolHooks()))) {
+      return false;
+    }
+    ModeController mode = toolContext.modeController();
+    AgentMode current = mode == null ? null : mode.current();
+    if (!ToolAccessPolicy.allows(current, state.intent, name, mcpReadOnly)) return false;
+    ToolContext probe = toolContext.withTurnIntent(state.intent);
+    if (com.agentcode.delivery.DeliveryWritePolicy.denyTool(probe, name, mcpReadOnly) != null) return false;
+    return tool.canRunInParallel(call.input(), probe);
+  }
+
+  /** 返回 false 表示本段被取消。 */
+  private boolean runParallelSegment(TurnState state, ToolBatchResult batch, List<ToolCall> calls) {
+    emitTurnActivity("running_tool", calls.size() + " 个并行工具");
+    calls.stream().filter(call -> isSymbolQuery(call.toolName())).findFirst()
+        .ifPresent(call -> noteSymbolIndexProgress(call.toolName()));
+    List<ToolContext> contexts = new ArrayList<>();
+    List<ReadOnlyBatchRunner.Job> jobs = new ArrayList<>();
+    java.util.Map<List<String>, Integer> firstSearch = new java.util.HashMap<>();
+    boolean anyExplore = false;
+    for (int i = 0; i < calls.size(); i++) {
+      ToolCall call = calls.get(i);
+      ToolContext ctx = callContext(state, call);
+      contexts.add(ctx);
+      boolean exploring = "explore".equals(call.toolName());
+      anyExplore |= exploring;
+      if ("grep_files".equals(call.toolName())) {
+        List<String> key = GrepFilesTool.searchKey(toolContext.cwd(), call.input());
+        boolean skip = state.searchResults.containsKey(key) || state.consecutiveEmptyGreps >= 3
+            || firstSearch.containsKey(key);
+        if (!skip) firstSearch.put(key, i);
+        // 预算不碰 TurnState，缓存和空搜计数留到结算时处理。
+        jobs.add(new ReadOnlyBatchRunner.Job(skip ? null : () -> tools.execute("grep_files", call.input(), ctx), false));
+      } else {
+        jobs.add(new ReadOnlyBatchRunner.Job(() -> executeTool(call.toolName(), call.input(), ctx, state), exploring));
+      }
+    }
+    long started = System.currentTimeMillis();
+    List<ToolResult> results;
+    try {
+      if (anyExplore && hookService != null) hookService.setAllowWorkspaceWrite(false);
+      results = ReadOnlyBatchRunner.run(jobs, () -> cancelled, this::drainNotices);
+    } finally {
+      if (anyExplore && hookService != null) hookService.setAllowWorkspaceWrite(hookMayWriteWorkspace());
+      recordToolTime(started, promptWaitMillis());
+    }
+    if (cancelled) return false;
+    for (int i = 0; i < calls.size(); i++) {
+      if (cancelled) return false;
+      ToolCall call = calls.get(i);
+      int testsBefore = beginCall(call, false);
+      ToolResult result = results.get(i);
+      if ("grep_files".equals(call.toolName())) {
+        Integer first = firstSearch.get(GrepFilesTool.searchKey(toolContext.cwd(), call.input()));
+        result = executeSearch(call.input(), contexts.get(i), state, first == null ? null : results.get(first));
+      } else if ("explore".equals(call.toolName())) {
+        result = withUnfinishedScope(call, result);
+      }
+      if (result == null) result = ToolResult.error("工具没有返回结果：" + call.toolName());
+      if (settleCall(state, batch, call, result, testsBefore)) break;
+    }
+    return true;
+  }
+
+  private static ToolResult withUnfinishedScope(ToolCall call, ToolResult result) {
+    if (result == null || result.ok()) return result;
+    String output = result.output() == null ? "" : result.output();
+    if (output.contains("未完成范围")) return result;
+    String scope = call.input() == null ? "" : call.input().path("scope").asText("");
+    return ToolResult.error(output + " 未完成范围：" + (scope.isBlank() ? "本次探索" : scope));
+  }
+
+  /** 上下文完整送达后才升级为阅读证据。 */
+  private void recordContextEvidence(TurnState state, ToolBatchResult batch,
+      List<ChatMessage.ToolResultMessage> budgeted) {
+    for (int i = batch.executed.size() - 1; i >= 0; i--) {
+      ExecutedToolResult entry = batch.executed.get(i);
+      ToolResult result = entry.result();
+      if (result == null || !result.ok()) continue;
+      // 更早的检索内容可能已被这次改动覆盖。
+      if (mayChangeWorkspace(entry.call().toolName())) return;
+      List<String> paths = result.details().contextReadPaths();
+      if (paths.isEmpty()) continue;
+      if (!java.util.Objects.equals(batch.pendingResults.get(i).content(), budgeted.get(i).content())) continue;
+      EvidenceLedger ledger = resolvedLedger();
+      if (ledger != null) {
+        for (String path : paths) recordTurnEvidence(state, ledger, path, EvidenceKind.READ);
+      }
+      listener.onContextRead(paths);
+    }
   }
 
   /**
@@ -746,11 +1000,13 @@ public class AgentLoop {
   private Optional<List<ChatMessage>> handlePlanConfirm(TurnState state, ToolBatchResult batch) {
     replacePlanToolResult(state.messages, batch.planCallId, batch.planText);
     PlanConfirmDecision decision;
+    long waitStart = System.currentTimeMillis();
     try {
       decision = planConfirmPrompt.confirm(new PlanConfirmRequest(batch.planText));
     } catch (RuntimeException error) {
       decision = new PlanConfirmDecision(PlanConfirmChoice.STOP);
     }
+    recordWait(System.currentTimeMillis() - waitStart);
     if (decision == null) decision = new PlanConfirmDecision(PlanConfirmChoice.STOP);
     PlanConfirmChoice choice = decision.choice();
     if (toolContext.headless() && choice == PlanConfirmChoice.STOP) {
@@ -839,6 +1095,14 @@ public class AgentLoop {
   }
 
   private void reportUsage(AgentStep next) {
+    if (metrics != null) {
+      ProviderUsage usage = next instanceof AgentStep.AssistantStep a ? a.usage()
+          : next instanceof AgentStep.ToolCallsStep t ? t.usage() : null;
+      if (usage != null) {
+        metrics.recordUsage(usage.inputTokens(), usage.outputTokens(), usage.totalTokens(),
+            usage.cacheReadInputTokens(), usage.source());
+      }
+    }
     if (next instanceof AgentStep.AssistantStep assistant) listener.onProviderUsage(assistant.usage());
     else if (next instanceof AgentStep.ToolCallsStep toolCalls) listener.onProviderUsage(toolCalls.usage());
   }
@@ -863,7 +1127,9 @@ public class AgentLoop {
     ModeController mode = toolContext.modeController();
     if (mode == null || mode.current() != AgentMode.ASK) return;
     if (toolContext.headless()) return;
+    long before = turnReviewService.waitMillis();
     turnReviewService.openTurnReview(toolContext.cwd(), turnStartCheckpoint);
+    recordWait(turnReviewService.waitMillis() - before);
   }
 
   /**
@@ -906,6 +1172,8 @@ public class AgentLoop {
     if (hookService != null) callContext = callContext.withHookService(hookService);
     listener.onToolStart("run_command", input);
     int testsBefore = testRunStore == null ? 0 : testRunStore.thisTurnCount();
+    long verifyStart = System.currentTimeMillis();
+    long verifyWaited = promptWaitMillis();
     ToolResult result;
     if (hookService != null) {
       HookDecision pre = hookService.preToolUse("run_command", input, callContext.cwd());
@@ -921,6 +1189,7 @@ public class AgentLoop {
     } else {
       result = executeTool("run_command", input, callContext, state);
     }
+    recordToolTime(verifyStart, verifyWaited);
     listener.onToolResult("run_command", result == null ? "" : result.output(), result == null || !result.ok());
     if (sessionStrategyState != null && result != null
         && !skipFailedTestToolCount("run_command", input, result, testsBefore)) {
@@ -1107,24 +1376,8 @@ public class AgentLoop {
       TurnState state
   ) {
     if ("grep_files".equals(toolName)) {
-      state.searchReused = false;
-      List<String> key = GrepFilesTool.searchKey(toolContext.cwd(), input);
-      // 先查本轮缓存：达到空搜上限后，完全相同的搜索仍返回上次结果。
-      String cached = state.searchResults.get(key);
-      if (cached != null) {
-        state.searchReused = true;
-        return ToolResult.ok(SEARCH_REUSED_NOTICE + "\n" + cached);
-      }
-      if (state.consecutiveEmptyGreps >= 3) {
-        return ToolResult.error("连续 3 次文本搜索没有匹配。请先根据已读内容作答，不要继续换词搜索。");
-      }
-      if (tools.find(toolName) != null) {
-        ToolResult result = tools.execute(toolName, input, callContext);
-        if (result != null && result.ok() && result.output() != null) {
-          state.searchResults.put(key, result.output());
-        }
-        return result;
-      }
+      ToolResult searched = executeSearch(input, callContext, state, null);
+      if (searched != null || tools.find(toolName) != null) return searched;
     }
     if (tools.find(toolName) != null) {
       return tools.execute(toolName, input, callContext);
@@ -1155,8 +1408,30 @@ public class AgentLoop {
     return ToolResult.error("Unknown tool: " + toolName);
   }
 
+  private ToolResult executeSearch(com.fasterxml.jackson.databind.JsonNode input, ToolContext callContext,
+      TurnState state, ToolResult precomputed) {
+    state.searchReused = false;
+    List<String> key = GrepFilesTool.searchKey(toolContext.cwd(), input);
+    // 先查本轮缓存：达到空搜上限后，完全相同的搜索仍返回上次结果。
+    ToolResult cached = state.searchResults.get(key);
+    if (cached != null) {
+      state.searchReused = true;
+      return cached.withOutput(SEARCH_REUSED_NOTICE + "\n" + cached.output());
+    }
+    if (state.consecutiveEmptyGreps >= 3) {
+      return ToolResult.error("连续 3 次文本搜索没有匹配。请先根据已读内容作答，不要继续换词搜索。");
+    }
+    if (tools.find("grep_files") == null) return null;
+    ToolResult result = precomputed != null ? precomputed : tools.execute("grep_files", input, callContext);
+    if (result != null && result.ok() && result.output() != null) {
+      state.searchResults.put(key, result);
+    }
+    return result;
+  }
+
   /**
-   * 把模式约束追加到仅用于本次请求的消息副本，不写回会话。
+   * 把模式约束和格式引导并入仅用于本次请求的开头系统消息，不写回会话。
+   * 放在末尾时，部分模型会把它当成新消息来回应。
    */
   private List<ChatMessage> requestMessages(List<ChatMessage> messages) {
     List<ChatMessage> copy = new ArrayList<>(messages);
@@ -1177,7 +1452,21 @@ public class AgentLoop {
         constraint = constraint.isBlank() ? delivery : constraint + delivery;
       }
     }
-    if (!constraint.isBlank()) copy.add(new ChatMessage.SystemMessage(constraint));
+    String guidance = SystemPromptAssembler.formatGuidance(responseSurface);
+    if (constraint.isBlank() && guidance.isEmpty()) return copy;
+    StringBuilder extra = new StringBuilder();
+    boolean merge = !copy.isEmpty() && copy.getFirst() instanceof ChatMessage.SystemMessage;
+    if (!constraint.isBlank()) extra.append(merge ? "## Current constraints\n" : "").append(constraint);
+    if (!guidance.isEmpty()) {
+      if (!extra.isEmpty()) extra.append("\n\n");
+      extra.append("## Response format\n").append(guidance);
+    }
+    if (merge) {
+      String base = ((ChatMessage.SystemMessage) copy.getFirst()).content();
+      copy.set(0, new ChatMessage.SystemMessage((base == null ? "" : base) + "\n\n" + extra));
+    } else {
+      copy.addFirst(new ChatMessage.SystemMessage(extra.toString()));
+    }
     return copy;
   }
 
@@ -1207,7 +1496,7 @@ public class AgentLoop {
     private boolean resetRemainingAfterPlanConfirm;
     private TurnIntent intent = TurnIntent.WORK;
     private int consecutiveEmptyGreps;
-    private final java.util.Map<List<String>, String> searchResults = new java.util.HashMap<>();
+    private final java.util.Map<List<String>, ToolResult> searchResults = new java.util.HashMap<>();
     private boolean searchReused;
     private boolean usedReadingTools;
     private boolean wroteFiles;
@@ -1292,6 +1581,7 @@ public class AgentLoop {
   private void recordQueryHits(TurnState state, EvidenceLedger ledger, String toolName, String output) {
     if (output == null || output.startsWith("没有找到") || output.startsWith("情报暂不可用")) return;
     for (String line : output.split("\n")) {
+      if (com.agentcode.tools.SearchContextExpander.isContextLine(line)) continue;
       String path = pathFromQueryLine(toolName, line.trim());
       if (path != null) recordTurnEvidence(state, ledger, path, EvidenceKind.QUERY);
     }
@@ -1363,15 +1653,17 @@ public class AgentLoop {
     }, "agentcode-wait-model");
     waitNotice.setDaemon(true);
     waitNotice.start();
+    long modelStart = System.currentTimeMillis();
+    if (nested && parentScope != null) parentScope.countNestedModelCall();
     try {
       ModelAdapter primary = currentAdapter();
       try {
-        return primary.next(requestMessages(messages), listener, visibleTools());
+        return nextStep(primary, messages);
       } catch (Exception error) {
         if (primary == sessionModel()) throw error;
         listener.onProgressMessage("角色模型失败，改用当前会话模型重试一次。");
         try {
-          return sessionModel().next(requestMessages(messages), listener, visibleTools());
+          return nextStep(sessionModel(), messages);
         } catch (Exception retry) {
           ModelRole role = currentRole();
           String name = roleModels == null ? "" : roleModels.displayName(role);
@@ -1381,6 +1673,7 @@ public class AgentLoop {
         }
       }
     } finally {
+      if (metrics != null) metrics.recordModelCall(System.currentTimeMillis() - modelStart);
       modelDone.set(true);
     }
   }
@@ -1495,6 +1788,7 @@ public class AgentLoop {
     ToolBatchResult batch = new ToolBatchResult();
     List<ToolCall> calls = toolCalls.calls();
     ExecutorService pool = Executors.newFixedThreadPool(Math.min(3, calls.size()));
+    long batchStart = System.currentTimeMillis();
     try {
       if (hookService != null) hookService.setAllowWorkspaceWrite(false);
       List<Future<ToolResult>> futures = new ArrayList<>();
@@ -1509,7 +1803,7 @@ public class AgentLoop {
         String goal = call.input() == null ? "" : call.input().path("goal").asText("");
         listener.onExploreStart(goal);
         ToolContext callContext = toolContext.withTurnId(state.turnId).withToolCallId(call.id())
-            .withTurnIntent(state.intent).withMaxSteps(maxSteps);
+            .withTurnIntent(state.intent).withMaxSteps(maxSteps).withTurnCallScope(callScope);
         if (testRunStore != null) callContext = callContext.withTestRunStore(testRunStore);
         if (hookService != null) callContext = callContext.withHookService(hookService);
         ToolContext frozen = callContext;
@@ -1519,19 +1813,14 @@ public class AgentLoop {
         ToolCall call = calls.get(i);
         ToolResult result;
         try {
-          result = futures.get(i).get();
+          result = ReadOnlyBatchRunner.await(futures.get(i), this::drainNotices);
         } catch (Exception error) {
           String scope = call.input() == null ? "" : call.input().path("scope").asText("");
           result = ToolResult.error("探索失败，未完成范围：" + (scope.isBlank() ? call.input() : scope)
               + "。" + (error.getMessage() == null ? error.toString() : error.getMessage()));
         }
-        if (result != null && !result.ok()) {
-          String output = result.output() == null ? "" : result.output();
-          if (!output.contains("未完成范围")) {
-            String scope = call.input() == null ? "" : call.input().path("scope").asText("");
-            result = ToolResult.error(output + " 未完成范围：" + (scope.isBlank() ? "本次探索" : scope));
-          }
-        }
+        drainNotices();
+        result = withUnfinishedScope(call, result);
         // 纯探索批次不经过 runToolCalls 的逐个执行分支，必须在这里记账。
         recordEvidence(state, call, result);
         listener.onExploreEnd(result == null ? "" : result.output());
@@ -1543,6 +1832,7 @@ public class AgentLoop {
       }
     } finally {
       pool.shutdownNow();
+      recordToolTime(batchStart, promptWaitMillis());
       if (hookService != null) hookService.setAllowWorkspaceWrite(hookMayWriteWorkspace());
     }
     return batch;
@@ -1564,11 +1854,18 @@ public class AgentLoop {
 
   private String openDeliveryConfirm(String kind, String title, String body) {
     DeliveryConfirmDecision decision;
+    String documentPath = "";
+    if (deliveryController != null && ("document".equals(kind) || "accept".equals(kind))) {
+      documentPath = com.agentcode.fs.WorkspaceRelativePath.normalize(
+          toolContext.cwd(), deliveryController.snapshot().currentDocPath());
+    }
+    long waitStart = System.currentTimeMillis();
     try {
-      decision = deliveryConfirmPrompt.confirm(new DeliveryConfirmRequest(kind, title, body));
+      decision = deliveryConfirmPrompt.confirm(new DeliveryConfirmRequest(kind, title, body, documentPath));
     } catch (RuntimeException error) {
       decision = new DeliveryConfirmDecision(DeliveryConfirmChoice.STOP);
     }
+    recordWait(System.currentTimeMillis() - waitStart);
     if (decision == null) decision = new DeliveryConfirmDecision(DeliveryConfirmChoice.STOP);
     if (toolContext.headless() && decision.choice() == DeliveryConfirmChoice.STOP) {
       return DeliveryConfirmNotes.headlessStop();

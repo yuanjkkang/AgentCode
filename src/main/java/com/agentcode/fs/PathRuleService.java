@@ -35,13 +35,15 @@ public final class PathRuleService {
 
   private final boolean enabled;
   private final Path workspaceRoot;
-  private volatile PathRuleSnapshot snapshot;
-  private volatile List<CompiledRule> compiledRules = List.of();
+  // 快照和规则整体替换，并行读取不会看到一半新一半旧。
+  private volatile LoadedRules loaded = new LoadedRules(PathRuleSnapshot.ok(List.of()), List.of());
+
+  private record LoadedRules(PathRuleSnapshot snapshot, List<CompiledRule> rules) {
+  }
 
   private PathRuleService(boolean enabled, Path workspaceRoot) {
     this.enabled = enabled;
     this.workspaceRoot = workspaceRoot == null ? null : CanonicalPath.resolve(workspaceRoot);
-    this.snapshot = PathRuleSnapshot.ok(List.of());
   }
 
   /** 返回该工作区当前快照，不每次新建一份空规则。 */
@@ -55,18 +57,14 @@ public final class PathRuleService {
     return new PathRuleService(false, null);
   }
 
-  public PathRuleSnapshot reload(Path workspaceRoot) {
+  public synchronized PathRuleSnapshot reload(Path workspaceRoot) {
     if (!enabled) {
-      snapshot = PathRuleSnapshot.ok(List.of());
-      compiledRules = List.of();
-      return snapshot;
+      return publish(PathRuleSnapshot.ok(List.of()), List.of());
     }
     Path root = CanonicalPath.resolve(workspaceRoot == null ? this.workspaceRoot : workspaceRoot);
     Path ignoreFile = root.resolve(".agentcodeignore");
     if (!Files.isRegularFile(ignoreFile)) {
-      snapshot = PathRuleSnapshot.ok(List.of());
-      compiledRules = List.of();
-      return snapshot;
+      return publish(PathRuleSnapshot.ok(List.of()), List.of());
     }
     try {
       List<String> patterns = new ArrayList<>();
@@ -85,18 +83,17 @@ public final class PathRuleService {
         }
       }
       if (!invalid.isEmpty()) {
-        snapshot = PathRuleSnapshot.invalid(invalid);
-        compiledRules = List.of();
-        return snapshot;
+        return publish(PathRuleSnapshot.invalid(invalid), List.of());
       }
-      snapshot = PathRuleSnapshot.ok(patterns);
-      compiledRules = List.copyOf(compiled);
-      return snapshot;
+      return publish(PathRuleSnapshot.ok(patterns), List.copyOf(compiled));
     } catch (Exception error) {
-      snapshot = PathRuleSnapshot.invalid(List.of("无法读取 .agentcodeignore"));
-      compiledRules = List.of();
-      return snapshot;
+      return publish(PathRuleSnapshot.invalid(List.of("无法读取 .agentcodeignore")), List.of());
     }
+  }
+
+  private PathRuleSnapshot publish(PathRuleSnapshot snapshot, List<CompiledRule> rules) {
+    loaded = new LoadedRules(snapshot, rules);
+    return snapshot;
   }
 
   public PathDecision decide(Path workspaceRoot, Path target) {
@@ -107,7 +104,7 @@ public final class PathRuleService {
       return PathDecision.deny("Path is not allowed: " + target);
     }
     if (!enabled) return PathDecision.allow();
-    if (!snapshot.valid()) {
+    if (!loaded.snapshot().valid()) {
       return PathDecision.deny(invalidMessage());
     }
     if ((isExcludedDir(resolved) && !isReadableProjectArtifact(root, resolved))
@@ -132,7 +129,7 @@ public final class PathRuleService {
     Path root = CanonicalPath.resolve(workspaceRoot);
     Path resolved = CanonicalPath.resolve(target);
     if (!resolved.startsWith(root) || resolved.equals(root)) return false;
-    if (!snapshot.valid()) return false;
+    if (!loaded.snapshot().valid()) return false;
     return matchesIgnore(root, resolved) || isSensitive(resolved);
   }
 
@@ -198,7 +195,7 @@ public final class PathRuleService {
   public SensitiveCommandDecision inspectSensitiveCommand(Path workspaceRoot, String command,
       java.util.List<String> parts, SecretReadPrompt prompt) {
     if (!enabled) return new SensitiveCommandDecision(null, java.util.List.of());
-    if (!snapshot.valid()) return new SensitiveCommandDecision(invalidMessage(), java.util.List.of());
+    if (!loaded.snapshot().valid()) return new SensitiveCommandDecision(invalidMessage(), java.util.List.of());
     Path root = CanonicalPath.resolve(workspaceRoot);
     java.util.LinkedHashSet<Path> named = new java.util.LinkedHashSet<>();
     collectNamedPaths(root, command, named);
@@ -245,12 +242,12 @@ public final class PathRuleService {
   }
 
   public PathRuleSnapshot snapshot() {
-    return snapshot;
+    return loaded.snapshot();
   }
 
   public String invalidMessage() {
-    if (snapshot.valid()) return null;
-    return "忽略文件无法解析：" + String.join("；", snapshot.invalidLines())
+    if (loaded.snapshot().valid()) return null;
+    return "忽略文件无法解析：" + String.join("；", loaded.snapshot().invalidLines())
         + "。请修正 .agentcodeignore 后再阅读、搜索或改文件。";
   }
 
@@ -280,7 +277,7 @@ public final class PathRuleService {
   private boolean matchesIgnore(Path root, Path target) {
     if (!target.startsWith(root) || target.equals(root)) return false;
     String relative = root.relativize(target).toString().replace('\\', '/');
-    for (CompiledRule rule : compiledRules) {
+    for (CompiledRule rule : loaded.rules()) {
       if (rule.matches(relative)) return true;
     }
     return false;

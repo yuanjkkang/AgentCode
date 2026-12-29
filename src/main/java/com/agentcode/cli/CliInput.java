@@ -19,6 +19,11 @@ interface CliInput extends AutoCloseable {
     return null;
   }
 
+  /** 已打开终端的列数；取不到时返回 0。 */
+  default int terminalWidth() {
+    return 0;
+  }
+
   @Override
   void close() throws Exception;
 }

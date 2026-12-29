@@ -16,6 +16,26 @@ import java.util.List;
  * <p>先刷新路径规则，再读取指令文件，并在后续步骤插入仓库摘要。
  */
 public final class SystemPromptAssembler {
+  private static final String COMMON_FORMAT = """
+      Choose the answer format by content. Lead with the conclusion and keep any required conclusion, evidence, unknowns and next steps.
+      Simple answers and execution reports: one or two sentences or short paragraphs, no diagrams.
+      Comparing several items on several attributes: a Markdown table. Parallel points or steps: a list.
+      Code and configuration: fenced code blocks with a language tag. Cite locations as path:line.
+      Diagram rules: usually at most 2 per answer unless the user asks for more. Explain the point in one or two sentences outside the diagram and put evidence paths in the text outside it. Draw only verified relationships. Wrap flowchart node labels in double quotes. Never use click statements or init directives.
+      """;
+  private static final String RICH_FORMAT = """
+      For call chains or interaction sequences across several objects, include a Mermaid sequenceDiagram. For flows, branches or module dependencies, include a Mermaid flowchart. Use a fenced code block tagged mermaid.
+      """;
+  private static final String TEXT_FORMAT = """
+      This answer is shown as text. Prefer numbered steps or indented lists for call chains and flows; output Mermaid only when the user explicitly asks for a diagram. This limit applies to the reply only: content written into files, such as delivery documents, may still use Mermaid.
+      """;
+
+  /** 按呈现环境给出格式引导。只进入请求副本，共用组装器的各端互不影响。 */
+  public static String formatGuidance(ResponseSurface surface) {
+    if (surface == null) return "";
+    return (COMMON_FORMAT + (surface == ResponseSurface.RICH ? RICH_FORMAT : TEXT_FORMAT)).strip();
+  }
+
   private final RepoMapService repoMapService;
 
   public SystemPromptAssembler(RepoMapService repoMapService) {

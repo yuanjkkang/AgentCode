@@ -32,6 +32,11 @@ public class McpBackedTool implements ToolDefinition {
   }
 
   @Override
+  public boolean canRunInParallel(JsonNode input, ToolContext context) {
+    return readOnly();
+  }
+
+  @Override
   public JsonNode inputSchema() {
     return tool.inputSchema() == null || tool.inputSchema().isMissingNode()
         ? MAPPER.createObjectNode().put("type", "object")

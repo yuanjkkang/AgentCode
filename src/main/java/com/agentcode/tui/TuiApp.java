@@ -184,6 +184,17 @@ public class TuiApp {
     SessionStrategyState strategy;
     com.agentcode.tool.SessionEditTracker editTracker;
     com.agentcode.session.EvidenceLedger evidenceLedger;
+    private com.agentcode.evaluation.TurnMetricsRecorder turnMetrics;
+    private com.agentcode.config.EffortFallbackState effortFallback = new com.agentcode.config.EffortFallbackState();
+
+    String effortName() {
+        return config == null ? "default" : config.reasoningEffort().protocolValue();
+    }
+
+    String recentMetrics() {
+        String line = turnMetrics == null ? "" : turnMetrics.statusLine();
+        return line.isEmpty() ? "" : "\n" + line;
+    }
     ExperienceRecorder experience;
     /**
      * 输入历史文件，位于用户主目录下的 history.jsonl。
@@ -1814,11 +1825,20 @@ public class TuiApp {
 
     /** 切换协议并重建适配器。本轮进行中拒绝，新配置从下一轮生效。 */
     void switchProtocol(String input) {
+        boolean effort = com.agentcode.command.EffortCommands.isEffortCommand(input);
         if (isBusy) {
-            addEntry(new TranscriptEntry.Assistant(nextEntryId++, "本轮仍在进行，请等本轮结束后再切换协议。"));
+            addEntry(new TranscriptEntry.Assistant(nextEntryId++,
+                    effort ? "本轮仍在进行，请等本轮结束后再切换推理强度。" : "本轮仍在进行，请等本轮结束后再切换协议。"));
             return;
         }
-        var result = com.agentcode.command.ProtocolCommands.handle(input, config);
+        com.agentcode.command.ProtocolCommands.Result result;
+        if (effort) {
+            var switched = com.agentcode.command.EffortCommands.handle(input, config);
+            result = new com.agentcode.command.ProtocolCommands.Result(
+                    switched.handled(), switched.message(), switched.updatedConfig());
+        } else {
+            result = com.agentcode.command.ProtocolCommands.handle(input, config);
+        }
         if (result.updatedConfig() == null) {
             addEntry(new TranscriptEntry.Assistant(nextEntryId++, result.message()));
             return;
@@ -1838,7 +1858,7 @@ public class TuiApp {
     private void rebuildAdapterAndLoop() {
         model = ModelAdapterFactory.create(config, tools, mockFlag);
         roleModels = new com.agentcode.model.RoleModelRegistry(config, tools, mockFlag, model);
-        com.agentcode.tools.ExploreTool.bindModel(tools, roleModels.adapterFor(com.agentcode.model.ModelRole.EXPLORE));
+        com.agentcode.tools.ExploreTool.bindModel(tools, roleModels.exploreAdapter());
         loop = newAgentLoop();
     }
 
@@ -1857,6 +1877,13 @@ public class TuiApp {
     }
 
     void bindStrategyForCurrentSession() {
+        effortFallback = new com.agentcode.config.EffortFallbackState();
+        turnMetrics = new com.agentcode.evaluation.TurnMetricsRecorder(sessions == null || sessionId == null
+                ? null : new com.agentcode.evaluation.TurnMetricsStore(sessions.sessionDirectory()), sessionId);
+        if (loop != null) {
+            loop.setTurnMetricsRecorder(turnMetrics);
+            if (config != null) loop.setEffortSettings(config.reasoningEffort(), effortFallback);
+        }
         if (sessions == null || sessionId == null) {
             strategy = SessionStrategyState.inMemory(sessionId == null ? "memory" : sessionId);
             editTracker = com.agentcode.tool.SessionEditTracker.inMemory(sessionId == null ? "memory" : sessionId);
@@ -2886,6 +2913,9 @@ public class TuiApp {
         created.setVerifyAfterEdit(true);
         created.setSessionEditTracker(editTracker);
         created.setEvidenceLedger(evidenceLedger);
+        created.setEffortSettings(config.reasoningEffort(), effortFallback);
+        created.setResponseSurface(com.agentcode.instructions.ResponseSurface.TEXT);
+        created.setTurnMetricsRecorder(turnMetrics);
         if (checkpointService != null) {
             created.setTurnReviewService(new com.agentcode.tools.TurnReviewService(checkpointService,
                 com.agentcode.tools.AcceptingTurnReviewPrompt.INSTANCE));

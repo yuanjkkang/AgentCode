@@ -43,6 +43,7 @@ public class OpenAiModelAdapter implements ModelAdapter {
   private final RuntimeConfig config;
   private final ToolRegistry tools;
   private final HttpClient client;
+  private volatile boolean usageOptionRejected;
 
   public OpenAiModelAdapter(RuntimeConfig config, ToolRegistry tools) {
     this.config = config;
@@ -75,9 +76,20 @@ public class OpenAiModelAdapter implements ModelAdapter {
   @Override
   public AgentStep next(List<ChatMessage> messages, AgentLoopListener listener,
       List<ToolDefinition> visibleTools) throws Exception {
+    return next(messages, listener, visibleTools, ModelCallOptions.NONE);
+  }
+
+  @Override
+  public AgentStep next(List<ChatMessage> messages, AgentLoopListener listener,
+      List<ToolDefinition> visibleTools, ModelCallOptions options) throws Exception {
+    ModelCallOptions resolved = options == null ? ModelCallOptions.NONE : options;
     ObjectNode body = buildRequestBody(messages, visibleTools);
     body.put("stream", true);
-    return sendStreaming(body, listener == null ? AgentLoopListener.NOOP : listener);
+    if (!usageOptionRejected) body.putObject("stream_options").put("include_usage", true);
+    if (OptionalRequestFields.shouldSendEffort(this, resolved)) {
+      body.put("reasoning_effort", resolved.effort().protocolValue());
+    }
+    return sendStreaming(body, listener == null ? AgentLoopListener.NOOP : listener, resolved);
   }
 
   private ObjectNode buildRequestBody(List<ChatMessage> messages, List<ToolDefinition> visibleTools) {
@@ -187,7 +199,8 @@ public class OpenAiModelAdapter implements ModelAdapter {
     throw new IllegalStateException("Model request failed after retries");
   }
 
-  private AgentStep sendStreaming(ObjectNode body, AgentLoopListener listener) throws Exception {
+  private AgentStep sendStreaming(ObjectNode body, AgentLoopListener listener, ModelCallOptions options)
+      throws Exception {
     int attempts = Math.max(1, config.maxRetries() + 1);
     URI endpoint = endpointUri();
     for (int attempt = 1; attempt <= attempts; attempt++) {
@@ -204,6 +217,19 @@ public class OpenAiModelAdapter implements ModelAdapter {
         return parseStreamingResponse(response.body(), listener);
       }
       String errorBody = new String(response.body().readAllBytes(), StandardCharsets.UTF_8);
+      // 去掉被拒绝的可选字段后立即重发，不占普通重试次数。
+      if (OptionalRequestFields.dropRejectedEffort(this, body, "reasoning_effort", options,
+          response.statusCode(), errorBody, listener)) {
+        attempt--;
+        continue;
+      }
+      if (body.has("stream_options") && OptionalRequestFields.rejects(response.statusCode(), errorBody,
+          "stream_options", "include_usage")) {
+        usageOptionRejected = true;
+        body.remove("stream_options");
+        attempt--;
+        continue;
+      }
       if (attempt == attempts || (response.statusCode() != 429 && response.statusCode() < 500)) {
         throw modelFailure(response.statusCode(), errorBody);
       }
@@ -234,7 +260,7 @@ public class OpenAiModelAdapter implements ModelAdapter {
         String data = line.substring("data:".length()).trim();
         if (data.isBlank() || "[DONE]".equals(data)) continue;
         JsonNode event = MAPPER.readTree(data);
-        if (event.has("usage")) usage = parseUsage(event.get("usage"));
+        if (event.has("usage") && (usage == null || event.hasNonNull("usage"))) usage = parseUsage(event.get("usage"));
         JsonNode choice = event.path("choices").path(0);
         JsonNode delta = choice.path("delta");
         String content = delta.path("content").asText("");
@@ -305,7 +331,10 @@ public class OpenAiModelAdapter implements ModelAdapter {
     int input = usage.path("prompt_tokens").asInt(0);
     int output = usage.path("completion_tokens").asInt(0);
     int total = hasTotal ? usage.path("total_tokens").asInt(input + output) : input + output;
-    return new ProviderUsage(input, output, total, "openai");
+    // OpenAI 的输入量已包含缓存命中部分。
+    int cached = usage.path("prompt_tokens_details").path("cached_tokens").asInt(
+        usage.path("prompt_cache_hit_tokens").asInt(usage.path("cached_tokens").asInt(0)));
+    return new ProviderUsage(input, output, total, "openai", cached, 0);
   }
 
   private URI endpointUri() {

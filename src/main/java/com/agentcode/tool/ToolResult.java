@@ -7,9 +7,24 @@ import java.util.List;
  * {@code awaitUser} 会结束当前轮，让界面收集用户回复。
  * 图片字节放在 {@code attachments}，不写入 {@code output}。
  */
-public record ToolResult(boolean ok, String output, boolean awaitUser, List<MediaAttachment> attachments) {
+public record ToolResult(boolean ok, String output, boolean awaitUser, List<MediaAttachment> attachments,
+    ToolResultDetails details) {
   public ToolResult {
     attachments = attachments == null ? List.of() : List.copyOf(attachments);
+    details = details == null ? ToolResultDetails.NONE : details;
+  }
+
+  public ToolResult(boolean ok, String output, boolean awaitUser, List<MediaAttachment> attachments) {
+    this(ok, output, awaitUser, attachments, ToolResultDetails.NONE);
+  }
+
+  public ToolResult withDetails(ToolResultDetails details) {
+    return new ToolResult(ok, output, awaitUser, attachments, details);
+  }
+
+  /** 替换文本并保留附带信息。 */
+  public ToolResult withOutput(String output) {
+    return new ToolResult(ok, output, awaitUser, attachments, details);
   }
 
   public ToolResult(boolean ok, String output, boolean awaitUser) {

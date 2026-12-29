@@ -40,9 +40,13 @@ public final class AnswerGapChecker {
     // “怎么实现”里的“实现”是在问现状，判断修改意图前先去掉这类问法。
     String rest = text.replace("怎么实现", "").replace("如何实现", "");
     if (text.isEmpty() || TurnIntentClassifier.hasModifyIntent(rest)) return false;
-    String bare = text.replaceAll("[\\p{Punct}。！？，\\s]+$", "").toLowerCase(Locale.ROOT);
-    if (GREETINGS.contains(bare)) return false;
+    if (isGreeting(text)) return false;
     return QUESTION_MARKERS.stream().anyMatch(text::contains);
+  }
+
+  public static boolean isGreeting(String task) {
+    if (task == null) return false;
+    return GREETINGS.contains(task.trim().replaceAll("[\\p{Punct}。！？，\\s]+$", "").toLowerCase(Locale.ROOT));
   }
 
   /** 回复过短，或去掉推回给用户的句子后几乎没有正文时，视为没有结论。 */

@@ -138,6 +138,7 @@ class HeadlessRunnerTest {
     assertTrue(json.has("deniedActions"));
     assertTrue(json.has("tests"));
     assertTrue(json.has("skippedDiffReview"));
+    assertTrue(json.path("metrics").path("modelCalls").asInt() >= 1, json.toString());
   }
 
   @Test

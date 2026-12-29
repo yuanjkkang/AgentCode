@@ -56,8 +56,11 @@ public class InstructionLoader {
         When the user mentions an uploaded file, unfamiliar file type, or existing artifact you have not inspected yet, first load the routing or file-reading skill before choosing tools.
         When the user gives a multi-step task with 3 or more distinct steps, use todo_create to break it down.
         Keep items for the same user task in one todo group. For a new plan, set a concise groupTitle. Reuse the same groupId when extending an unfinished plan in a later turn.
-        Use todo_list at the start of each turn to review active groups before continuing unfinished work.
+        Rely on the active todo summary in this prompt. Call todo_list only when you need details that the summary lacks.
         Mark a task as in_progress before starting it and completed immediately after finishing it. Only one task may be in_progress at a time.
+        Put independent reads and searches in the same response so they run together. Answer as soon as you have enough information.
+        When you need to understand behavior or when something is called, set withContext=true on grep_files or find_* tools to get surrounding code and the enclosing method in one step. Read a file separately only if that context is not enough.
+        When a task spans at least two independent modules or directories that each need several reads, issue multiple explore calls in the same response. For a question answerable with a few reads, read directly.
         Before editing files, inspect the relevant files first. When a tool fails or the user reports an error, inspect the relevant outputs and local context before choosing the next step.
 
         # Testing behavior
@@ -78,7 +81,7 @@ public class InstructionLoader {
 
         # Response formatting
         Lead with the outcome, then verification, then only the most relevant supporting detail.
-        Use short prose by default. Use lists only when they materially improve clarity.
+        Use short prose by default. Use lists, tables, or diagrams when they make the content clearer.
         Keep the response focused on what changed, what was verified, and any remaining concrete risk.
         """.formatted(permissionSummary).trim();
     List<InstructionFile> files = load(cwd);

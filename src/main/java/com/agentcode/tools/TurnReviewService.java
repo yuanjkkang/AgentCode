@@ -15,6 +15,13 @@ public final class TurnReviewService {
   private final GitCheckpointService checkpointService;
   private final TurnReviewPrompt prompt;
 
+  private long waitMillis;
+
+  /** 累计等待用户审查的毫秒数。 */
+  public long waitMillis() {
+    return waitMillis;
+  }
+
   public TurnReviewService(GitCheckpointService checkpointService, TurnReviewPrompt prompt) {
     this.checkpointService = checkpointService;
     this.prompt = prompt;
@@ -36,7 +43,9 @@ public final class TurnReviewService {
     }
     boolean canUndo = turnStartCheckpoint != null && !turnStartCheckpoint.isBlank()
         && checkpointService.isGitRepo(cwd);
+    long start = System.currentTimeMillis();
     TurnReviewDecision decision = prompt.review(new TurnReviewRequest(changedFiles, canUndo));
+    waitMillis += System.currentTimeMillis() - start;
     if (decision == null) {
       return TurnReviewDecision.accept();
     }

@@ -123,6 +123,11 @@ final class CliCommands {
       System.out.println(com.agentcode.config.ModelDisplay.modelName(runtime, session.mockFlag));
       return Outcome.of(Result.HANDLED);
     }
+    if (com.agentcode.command.EffortCommands.isEffortCommand(input)) {
+      var effortResult = com.agentcode.command.EffortCommands.handle(input, runtime);
+      System.out.println(effortResult.message());
+      return new Outcome(Result.HANDLED, effortResult.updatedConfig());
+    }
     if (com.agentcode.command.ProtocolCommands.isProtocolCommand(input)) {
       var protocolResult = com.agentcode.command.ProtocolCommands.handle(input, runtime);
       System.out.println(protocolResult.message());
@@ -151,7 +156,10 @@ final class CliCommands {
           + ", protocol=" + com.agentcode.config.ModelDisplay.protocolName(runtime, session.mockFlag)
           + ", sandbox=" + com.agentcode.sandbox.SandboxLabels.current()
           + ", ctx=" + stats.estimatedTokens() + " est tokens, level=" + stats.warningLevel()
+          + ", effort=" + (runtime == null ? "default" : runtime.reasoningEffort().protocolValue())
           + deliveryStatus(session));
+      String recent = session.turnMetrics == null ? "" : session.turnMetrics.statusLine();
+      if (!recent.isEmpty()) System.out.println(recent);
       return Outcome.of(Result.HANDLED);
     }
     if ("/roles".equals(input)) {

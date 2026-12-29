@@ -11,6 +11,11 @@ import java.nio.file.Path;
 
 /** 只读查看未暂存或已暂存 Diff。输出超过 400 行时截断。 */
 public class GitDiffTool implements ToolDefinition {
+  @Override
+  public boolean canRunInParallel(com.fasterxml.jackson.databind.JsonNode input, ToolContext context) {
+    return true;
+  }
+
   private final GitQueryService queryService;
 
   public GitDiffTool() {

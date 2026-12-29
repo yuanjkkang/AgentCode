@@ -12,6 +12,11 @@ import java.util.List;
 
 /** 按 glob 模式列出工作区内可读路径。目录结果带 {@code /} 后缀。 */
 public class GlobFilesTool implements ToolDefinition {
+  @Override
+  public boolean canRunInParallel(com.fasterxml.jackson.databind.JsonNode input, ToolContext context) {
+    return WorkspaceFileAccess.canReadInParallel(context, input);
+  }
+
   private static final int DEFAULT_MAX_RESULTS = 200;
 
   @Override public String name() { return "glob_files"; }

@@ -29,6 +29,15 @@ public interface AgentLoopListener {
   default void onProgressMessage(String content) {
   }
 
+  /** 模型回退等提示。单独成一个回调，子循环据此只转发这一类消息。 */
+  default void onModelNotice(String content) {
+    onProgressMessage(content);
+  }
+
+  /** 检索带回并完整送达模型的上下文所在文件。 */
+  default void onContextRead(java.util.List<String> paths) {
+  }
+
   default void onAssistantDelta(String delta) {
   }
 

@@ -22,6 +22,11 @@ import org.apache.pdfbox.text.PDFTextStripper;
  * 图片和 PDF 按媒体种类分流，不把二进制写进对话。
  */
 public class ReadFileTool implements ToolDefinition {
+  @Override
+  public boolean canRunInParallel(com.fasterxml.jackson.databind.JsonNode input, ToolContext context) {
+    return WorkspaceFileAccess.canReadInParallel(context, input);
+  }
+
   @Override public String name() { return "read_file"; }
   @Override public String description() {
     return "Read a UTF-8 text file by lines. Returns numbered lines and truncates large files. "
@@ -33,7 +38,7 @@ public class ReadFileTool implements ToolDefinition {
     ObjectNode props = schema.putObject("properties");
     props.set("path", JsonSchemas.stringProp("File path to read"));
     props.set("startLine", JsonSchemas.integerProp("1-based start line (default: 1)"));
-    props.set("limit", JsonSchemas.integerProp("Maximum number of lines to return (default: 400)"));
+    props.set("limit", JsonSchemas.integerProp("Maximum number of lines to return (default: up to 1000 lines or about 40000 characters)"));
     return JsonSchemas.required(schema, "path");
   }
 
@@ -114,7 +119,8 @@ public class ReadFileTool implements ToolDefinition {
       return ToolResult.error("startLine and limit must be >= 1");
     }
     int total = lines.size();
-    if (!paged && total <= WorkspaceFileAccess.DEFAULT_READ_LINES) {
+    if (!JsonSchemas.has(input, "limit")) limit = defaultLimit(lines, startLine - 1);
+    if (!paged && total <= limit) {
       return ToolResult.ok(withSecretReadNotice(context, file, formatLines(lines, 1, total)));
     }
     if (startLine > total) {
@@ -129,6 +135,18 @@ public class ReadFileTool implements ToolDefinition {
           + " of " + total + ". Call read_file with startLine=" + (toIndex + 1) + "]";
     }
     return ToolResult.ok(withSecretReadNotice(context, file, body));
+  }
+
+  /** 默认读取量取行数和字符数中先到的上限，至少返回一行。 */
+  private static int defaultLimit(List<String> lines, int fromIndex) {
+    int chars = 0;
+    int count = 0;
+    for (int i = fromIndex; i < lines.size() && count < WorkspaceFileAccess.DEFAULT_READ_LINES; i++) {
+      chars += Integer.toString(i + 1).length() + 2 + lines.get(i).length();
+      if (count > 0 && chars > WorkspaceFileAccess.DEFAULT_READ_CHARS) break;
+      count++;
+    }
+    return Math.max(1, count);
   }
 
   private static List<String> splitLines(String text) {

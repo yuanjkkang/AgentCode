@@ -29,13 +29,21 @@ public record RoleModelSettings(
     };
   }
 
+  public RoleModelSettings withExplore(RoleModelConfig explore) {
+    return new RoleModelSettings(explore, design, implement, review);
+  }
+
+  private static RoleModelConfig pick(RoleModelConfig overlay, RoleModelConfig base) {
+    return overlay.configured() || overlay.useSessionModel() ? overlay : base;
+  }
+
   /** 覆盖层里某个角色只要出现配置，就替换该角色；未出现的角色保持原值。 */
   public RoleModelSettings merge(RoleModelSettings overlay) {
     if (overlay == null) return this;
     return new RoleModelSettings(
-        overlay.explore.configured() ? overlay.explore : explore,
-        overlay.design.configured() ? overlay.design : design,
-        overlay.implement.configured() ? overlay.implement : implement,
-        overlay.review.configured() ? overlay.review : review);
+        pick(overlay.explore, explore),
+        pick(overlay.design, design),
+        pick(overlay.implement, implement),
+        pick(overlay.review, review));
   }
 }

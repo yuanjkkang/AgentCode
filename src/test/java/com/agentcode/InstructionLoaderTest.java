@@ -249,7 +249,7 @@ class InstructionLoaderTest {
           "# Uncertainty behavior",
           "# Response formatting");
       assertTrue(prompt.contains("Do not guess about repository behavior"));
-      assertTrue(prompt.contains("Use todo_list at the start of each turn"));
+      assertTrue(prompt.contains("Call todo_list only when you need details"));
       assertTrue(prompt.contains("inspect the available skills first and load every relevant skill"));
       assertTrue(prompt.contains("Treat previously read file contents, diagnostics, and tool outputs as stale"));
       assertTrue(prompt.contains("Frontend, UI, webpage, visual polish, or component tasks should trigger"));

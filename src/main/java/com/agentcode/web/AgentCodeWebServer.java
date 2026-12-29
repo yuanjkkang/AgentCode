@@ -309,6 +309,11 @@ public final class AgentCodeWebServer implements AutoCloseable {
                 resource(exchange, "web/icons.svg", "image/svg+xml; charset=utf-8");
                 return;
             }
+            if ("GET".equals(exchange.getRequestMethod()) && RICH_ASSETS.contains(path)) {
+                resource(exchange, "web" + path, path.endsWith(".js")
+                        ? "text/javascript; charset=utf-8" : "text/plain; charset=utf-8");
+                return;
+            }
             if ("GET".equals(exchange.getRequestMethod()) && "/vendor/chart.umd.min.js".equals(path)) {
                 resource(exchange, "web/vendor/chart.umd.min.js", "text/javascript; charset=utf-8");
                 return;
@@ -446,10 +451,14 @@ public final class AgentCodeWebServer implements AutoCloseable {
                             .withSecretReadPrompt(sessionId == null || sessionId.isBlank()
                                     ? com.agentcode.fs.RejectingSecretReadPrompt.INSTANCE
                                     : secretReadBroker.promptFor(sessionId));
-                    json(exchange, MAPPER.createObjectNode().put("path", requested).put("content",
-                            WorkspaceFileService.readText(workspace, requested, previewContext)));
+                    String content = WorkspaceFileService.readText(workspace, requested, previewContext);
+                    ObjectNode preview = MAPPER.createObjectNode().put("path", requested).put("content", content);
+                    if (requested != null && requested.toLowerCase(java.util.Locale.ROOT).endsWith(".md")) {
+                        preview.put("renderedHtml", MarkdownService.render(content));
+                    }
+                    json(exchange, preview);
                 } catch (IllegalArgumentException denied) {
-                    error(exchange, 400, denied.getMessage());
+                    error(exchange, 400, previewError(denied.getMessage()));
                 }
                 return;
             }
@@ -644,7 +653,10 @@ public final class AgentCodeWebServer implements AutoCloseable {
                 .put("maxOutputTokens", current.maxOutputTokens()).put("maxRetries", current.maxRetries())
                 .put("modelTimeoutSeconds", current.modelTimeoutSeconds()).put("contextWindow", current.contextWindow())
                 .put("stripThinking", current.stripThinking()).put("authConfigured", !current.authToken().isBlank())
-                .put("authHint", authHint(current.authToken()));
+                .put("authHint", authHint(current.authToken()))
+                .put("reasoningEffort", current.reasoningEffort().protocolValue())
+                .put("exploreModel", current.roles().explore().model() == null ? "" : current.roles().explore().model())
+                .put("exploreModelLocked", current.roles().explore().hasOwnEndpoint());
     }
 
     private ObjectNode updateSettings(JsonNode body) throws Exception {
@@ -665,13 +677,32 @@ public final class AgentCodeWebServer implements AutoCloseable {
                 body.has("stripThinking") ? body.path("stripThinking").asBoolean() : current.stripThinking(),
                 protocol,
                 body.has("openaiSupportsImages") ? body.path("openaiSupportsImages").asBoolean() : current.openaiSupportsImages(),
-                current.roles());
+                current.roles(),
+                body.hasNonNull("reasoningEffort")
+                        ? com.agentcode.config.ReasoningEffort.fromProtocolValue(body.path("reasoningEffort").asText())
+                        : current.hasReasoningEffort() ? current.reasoningEffort() : null);
+        if (body.has("exploreModel")) {
+            updated = updated.withRoles(current.roles().withExplore(
+                    updatedExploreRole(current.roles().explore(), body.path("exploreModel").asText("").trim())));
+        }
         ConfigLoader.writeUserSettings(updated);
         runtime = updated;
         model = ModelAdapterFactory.create(updated, tools, mockFlag);
         roleModels = new com.agentcode.model.RoleModelRegistry(updated, tools, mockFlag, model);
-        com.agentcode.tools.ExploreTool.bindModel(tools, roleModels.adapterFor(com.agentcode.model.ModelRole.EXPLORE));
+        com.agentcode.tools.ExploreTool.bindModel(tools, roleModels.exploreAdapter());
         return settings().put("saved", true);
+    }
+
+    private com.agentcode.model.RoleModelConfig updatedExploreRole(com.agentcode.model.RoleModelConfig role,
+                                                                   String requested) {
+        String existing = role.model() == null ? "" : role.model();
+        if (requested.equals(existing)) return role;
+        if (role.hasOwnEndpoint()) {
+            throw new IllegalArgumentException("探索模型配置了独立的地址、协议或密钥，请到配置文件修改。");
+        }
+        if (!requested.isEmpty()) return new com.agentcode.model.RoleModelConfig(requested, null, null, null);
+        return ConfigLoader.projectDefinesExploreRole(cwd)
+                ? com.agentcode.model.RoleModelConfig.SESSION : com.agentcode.model.RoleModelConfig.EMPTY;
     }
 
     private ArrayNode files(String id) {
@@ -776,6 +807,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
             }
         }
         sessions.delete(id);
+        new com.agentcode.evaluation.TurnMetricsStore(sessions.sessionDirectory()).delete(id);
         conversations.remove(id);
         publish("session_deleted", id, MAPPER.createObjectNode().put("force", force));
         String next = parentId != null && conversations.containsKey(parentId) ? parentId
@@ -860,6 +892,10 @@ public final class AgentCodeWebServer implements AutoCloseable {
                 loop.setVerifyAfterEdit(true);
                 loop.setSessionEditTracker(c.editTracker);
                 loop.setEvidenceLedger(c.evidenceLedger);
+                loop.setEffortSettings(runtime.reasoningEffort(), c.effortFallback);
+                loop.setResponseSurface(com.agentcode.instructions.ResponseSurface.RICH);
+                loop.setTurnMetricsRecorder(new com.agentcode.evaluation.TurnMetricsRecorder(
+                        new com.agentcode.evaluation.TurnMetricsStore(sessions.sessionDirectory()), id));
                 if (checkpointService != null) {
                     loop.setTurnReviewService(new com.agentcode.tools.TurnReviewService(checkpointService,
                             com.agentcode.tools.AcceptingTurnReviewPrompt.INSTANCE));
@@ -939,7 +975,18 @@ public final class AgentCodeWebServer implements AutoCloseable {
     }
 
     private AgentLoopListener listenerFor(String id) {
+        Conversation owner = conversation(id);
+        Path workspace = owner == null ? null : owner.executionCwd;
+        StreamHtmlThrottle stream = new StreamHtmlThrottle((delta, html) -> {
+            ObjectNode payload = MAPPER.createObjectNode().put("delta", delta);
+            if (html == null) publish("assistant_delta", id, payload);
+            else publish("assistant_delta", id, payload, payload.deepCopy().put("renderedHtml", html));
+        });
         return new AgentLoopListener() {
+            public void onTurnComplete(List<ChatMessage> messages, int turnStartIndex) {
+                stream.reset();
+            }
+
             public void onContextStats(ContextStats stats) {
                 Conversation c = conversation(id);
                 if (c != null) c.contextTokens = stats.estimatedTokens();
@@ -952,7 +999,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
             }
 
             public void onAssistantDelta(String delta) {
-                publish("assistant_delta", id, MAPPER.createObjectNode().put("delta", delta));
+                stream.append(delta);
             }
 
             public void onThinkingDelta(String delta) {
@@ -960,14 +1007,17 @@ public final class AgentCodeWebServer implements AutoCloseable {
             }
 
             public void onProgressMessage(String content) {
-                publish("progress", id, MAPPER.createObjectNode().put("content", content).put("renderedHtml", MarkdownService.render(content)));
+                stream.reset();
+                publish("progress", id, MAPPER.createObjectNode().put("content", content).put("renderedHtml", MarkdownService.render(content, workspace)));
             }
 
             public void onAssistantMessage(String content) {
-                publish("assistant_message", id, MAPPER.createObjectNode().put("content", content).put("renderedHtml", MarkdownService.render(content)));
+                stream.reset();
+                publish("assistant_message", id, MAPPER.createObjectNode().put("content", content).put("renderedHtml", MarkdownService.render(content, workspace)));
             }
 
             public void onToolStart(String name, JsonNode input) {
+                stream.reset();
                 Conversation c = conversation(id);
                 if (c != null) c.toolCalls++;
                 publish("tool_start", id, MAPPER.createObjectNode().put("name", name).set("input", input));
@@ -1450,17 +1500,65 @@ public final class AgentCodeWebServer implements AutoCloseable {
                 .put("id", confirm.id())
                 .put("sessionId", confirm.sessionId())
                 .put("planText", confirm.request().planText() == null ? "" : confirm.request().planText())
+                .put("renderedHtml", MarkdownService.render(confirm.request().planText()))
                 .put("createdAt", confirm.createdAt().toString());
     }
 
-    private static ObjectNode deliveryConfirmJson(WebDeliveryConfirmBroker.PendingConfirm confirm) {
-        return MAPPER.createObjectNode()
+    private static final java.util.Set<String> RICH_ASSETS = java.util.Set.of("/rich-content.js",
+            "/vendor/mermaid.min.js", "/vendor/highlight.min.js",
+            "/vendor/MERMAID_LICENSE.txt", "/vendor/HIGHLIGHT_JS_LICENSE.txt");
+
+    private final Map<String, ObjectNode> confirmDocuments = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static String previewError(String message) {
+        if (message == null) return "无法预览该文件";
+        if (message.equals("file does not exist")) return "文件不存在，可能已被删除或移动";
+        if (message.equals("file is too large to preview")) return "文件过大，无法预览";
+        if (message.equals("binary files cannot be previewed")) return "二进制文件无法预览";
+        if (message.equals("file is outside the workspace") || message.startsWith("Path is not allowed")) {
+            return "无权读取该文件";
+        }
+        return message;
+    }
+
+    private ObjectNode deliveryConfirmJson(WebDeliveryConfirmBroker.PendingConfirm confirm) {
+        ObjectNode json = MAPPER.createObjectNode();
+        String documentPath = confirm.request().documentPath();
+        if (!documentPath.isEmpty()) {
+            confirmDocuments.keySet().removeIf(key -> !key.equals(confirm.id())
+                    && deliveryConfirmBroker.pending().stream().noneMatch(item -> item.id().equals(key)));
+            json.setAll(confirmDocuments.computeIfAbsent(confirm.id(), key -> confirmDocument(confirm)));
+        }
+        return json
                 .put("id", confirm.id())
                 .put("sessionId", confirm.sessionId())
                 .put("kind", confirm.request().kind())
                 .put("title", confirm.request().title())
                 .put("body", confirm.request().body())
                 .put("createdAt", confirm.createdAt().toString());
+    }
+
+    private ObjectNode confirmDocument(WebDeliveryConfirmBroker.PendingConfirm confirm) {
+        try {
+            return confirmDocument(workspaceFor(confirm.sessionId()), confirm.request().kind(),
+                    confirm.request().documentPath());
+        } catch (RuntimeException unavailable) {
+            return MAPPER.createObjectNode().put("documentPath", confirm.request().documentPath())
+                    .put("documentError", previewError(unavailable.getMessage()));
+        }
+    }
+
+    static ObjectNode confirmDocument(Path workspace, String kind, String documentPath) {
+        ObjectNode out = MAPPER.createObjectNode();
+        try {
+            if ("accept".equals(kind) && !java.nio.file.Files.exists(workspace.resolve(documentPath))) return out;
+            out.put("documentPath", documentPath);
+            // 两参重载不带确认提示，不会在这里弹出敏感读取确认。
+            out.put("documentHtml", MarkdownService.render(WorkspaceFileService.readText(workspace, documentPath)));
+        } catch (Exception unreadable) {
+            out.put("documentPath", documentPath).put("documentError", previewError(unreadable.getMessage()));
+        }
+        return out;
     }
 
     private static ObjectNode reviewJson(WebFileReviewBroker.PendingReview review) {
@@ -1477,23 +1575,38 @@ public final class AgentCodeWebServer implements AutoCloseable {
     private ArrayNode transcript(String id) throws Exception {
         ArrayNode out = MAPPER.createArrayNode();
         Conversation c = conversation(id);
+        List<String> contents = new ArrayList<>();
         if (c != null) {
+            MarkdownService.FileLinks links = MarkdownService.FileLinks.forWorkspace(c.executionCwd);
             synchronized (c) {
-                for (ChatMessage message : c.messages) out.add(messageJson(message));
+                for (ChatMessage message : c.messages) {
+                    out.add(messageJson(message, links));
+                    contents.add(message instanceof ChatMessage.AssistantMessage value ? value.content() : null);
+                }
             }
         } else {
+            MarkdownService.FileLinks links = MarkdownService.FileLinks.forWorkspace(cwd);
             for (var entry : sessions.loadTranscript(id)) {
                 ObjectNode node = MAPPER.valueToTree(entry);
                 if (("assistant".equals(entry.kind()) || "progress".equals(entry.kind())) && entry.body() != null) {
-                    node.put("renderedHtml", MarkdownService.render(entry.body()));
+                    node.put("renderedHtml", MarkdownService.render(entry.body(), links));
                 }
                 out.add(node);
+                contents.add("assistant".equals(entry.kind()) ? entry.body() : null);
             }
+        }
+        if (!contents.isEmpty()) {
+            var saved = new com.agentcode.evaluation.TurnMetricsStore(sessions.sessionDirectory()).read(id);
+            com.agentcode.evaluation.TurnMetrics.match(contents, saved).forEach((index, metrics) -> {
+                ObjectNode node = MAPPER.valueToTree(metrics);
+                node.put("display", metrics.display());
+                ((ObjectNode) out.get(index)).set("turnMetrics", node);
+            });
         }
         return out;
     }
 
-    private static ObjectNode messageJson(ChatMessage message) {
+    private static ObjectNode messageJson(ChatMessage message, MarkdownService.FileLinks links) {
         ObjectNode node = MAPPER.valueToTree(message);
         String markdown = switch (message) {
             case ChatMessage.AssistantMessage value -> value.content();
@@ -1502,7 +1615,10 @@ public final class AgentCodeWebServer implements AutoCloseable {
             case ChatMessage.AssistantRawMessage value -> rawAssistantText(value.content());
             default -> null;
         };
-        if (markdown != null && !markdown.isBlank()) node.put("renderedHtml", MarkdownService.render(markdown));
+        if (markdown != null && !markdown.isBlank()) {
+            node.put("renderedHtml", MarkdownService.render(markdown,
+                    message instanceof ChatMessage.ContextSummaryMessage ? null : links));
+        }
         return node;
     }
 
@@ -1827,6 +1943,11 @@ public final class AgentCodeWebServer implements AutoCloseable {
     }
 
     private void publish(String type, String sessionId, JsonNode payload) {
+        publish(type, sessionId, payload, null);
+    }
+
+    /** {@code livePayload} 只发给在线订阅者，不进入轨迹和评估文件。 */
+    private void publish(String type, String sessionId, JsonNode payload, JsonNode livePayload) {
         ObjectNode e = MAPPER.createObjectNode().put("eventId", UUID.randomUUID().toString()).put("time", Instant.now().toString()).put("type", type).put("sessionId", sessionId).set("payload", payload);
         Conversation c = conversation(sessionId);
         if (c != null) {
@@ -1835,6 +1956,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
             }
         }
         persistEvaluationEvent(e);
+        if (livePayload != null) e.set("payload", livePayload);
         byte[] bytes = ("event: agent_event\ndata: " + e.toString() + "\n\n").getBytes(StandardCharsets.UTF_8);
         for (OutputStream out : subscribers.keySet()) {
             try {
@@ -2013,6 +2135,7 @@ public final class AgentCodeWebServer implements AutoCloseable {
         ExperienceRecorder experience;
         com.agentcode.tool.SessionEditTracker editTracker;
         com.agentcode.session.EvidenceLedger evidenceLedger;
+        final com.agentcode.config.EffortFallbackState effortFallback = new com.agentcode.config.EffortFallbackState();
         com.agentcode.delivery.DeliveryController delivery;
 
         Conversation(String id) {

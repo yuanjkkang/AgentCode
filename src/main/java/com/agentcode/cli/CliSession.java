@@ -79,6 +79,17 @@ final class CliSession {
   SessionStrategyState strategy;
   SessionEditTracker editTracker;
   com.agentcode.session.EvidenceLedger evidenceLedger;
+  com.agentcode.evaluation.TurnMetricsRecorder turnMetrics;
+  com.agentcode.config.EffortFallbackState effortFallback = new com.agentcode.config.EffortFallbackState();
+
+  private void bindTurnMetrics() {
+    turnMetrics = new com.agentcode.evaluation.TurnMetricsRecorder(new com.agentcode.evaluation.TurnMetricsStore(sessions.sessionDirectory()), sessionId);
+    effortFallback = new com.agentcode.config.EffortFallbackState();
+    if (loop != null) {
+      loop.setTurnMetricsRecorder(turnMetrics);
+      if (config != null) loop.setEffortSettings(config.reasoningEffort(), effortFallback);
+    }
+  }
   ExperienceRecorder experience;
 
   CliSession(Path projectCwd, PermissionManager permissions, AgentLoop loop) {
@@ -111,6 +122,7 @@ final class CliSession {
     editTracker = SessionEditTracker.load(sessions.sessionDirectory(), sessionId);
     evidenceLedger = com.agentcode.session.EvidenceLedger.load(
         sessions.sessionDirectory(), sessionId, workspace == null ? projectCwd : workspace);
+    bindTurnMetrics();
     bindExperienceForCurrentSession();
   }
 
@@ -119,6 +131,7 @@ final class CliSession {
     editTracker = SessionEditTracker.load(sessions.sessionDirectory(), sessionId);
     evidenceLedger = com.agentcode.session.EvidenceLedger.load(
         sessions.sessionDirectory(), sessionId, workspace == null ? projectCwd : workspace);
+    bindTurnMetrics();
     bindExperienceForCurrentSession();
   }
 
@@ -359,7 +372,7 @@ final class CliSession {
     if (config == null || tools == null) return;
     model = ModelAdapterFactory.create(config, tools, mockFlag);
     roleModels = new com.agentcode.model.RoleModelRegistry(config, tools, mockFlag, model);
-    com.agentcode.tools.ExploreTool.bindModel(tools, roleModels.adapterFor(com.agentcode.model.ModelRole.EXPLORE));
+    com.agentcode.tools.ExploreTool.bindModel(tools, roleModels.exploreAdapter());
     if (delivery == null) restoreDelivery();
     if (maxSteps <= 0) return;
     TestRunStore tests = testRunStore == null ? new TestRunStore() : testRunStore;
@@ -395,6 +408,9 @@ final class CliSession {
     loop.setVerifyAfterEdit(true);
     loop.setSessionEditTracker(editTracker);
     loop.setEvidenceLedger(evidenceLedger);
+    loop.setEffortSettings(config.reasoningEffort(), effortFallback);
+    loop.setResponseSurface(com.agentcode.instructions.ResponseSurface.TEXT);
+    loop.setTurnMetricsRecorder(turnMetrics);
     if (turnReviewPrompt != null && checkpointService != null) {
       loop.setTurnReviewService(new com.agentcode.tools.TurnReviewService(checkpointService, turnReviewPrompt));
     }

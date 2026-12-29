@@ -267,6 +267,31 @@ class Phase8DeliveryTest {
   }
 
   @Test
+  void confirmRequestCarriesRelativeDocumentPath() throws Exception {
+    Path cwd = Files.createTempDirectory("p11-doc");
+    DeliveryController controller = enterAndLeaveRead(cwd, "做登录");
+    Path doc = Path.of(controller.snapshot().currentDocPath());
+    Files.createDirectories(doc.getParent());
+    Files.writeString(doc, "草稿");
+    controller.recordReview(0, 0);
+    var loop = new com.agentcode.core.AgentLoop(messages -> new AgentStep.ToolCallsStep(
+        List.of(new ToolCall("d1", "present_delivery_doc", MAPPER.createObjectNode())), "",
+        AgentStep.ContentKind.PROGRESS, null),
+        new com.agentcode.tool.ToolRegistry(List.of(new com.agentcode.tools.PresentDeliveryDocTool())),
+        writable(cwd), 3);
+    loop.setDeliveryController(controller);
+    List<DeliveryConfirmRequest> seen = new ArrayList<>();
+    loop.setDeliveryConfirmPrompt(request -> {
+      seen.add(request);
+      return new DeliveryConfirmDecision(DeliveryConfirmChoice.STOP);
+    });
+    loop.runTurn(List.of(new ChatMessage.UserMessage("提交文档")));
+    assertEquals(1, seen.size());
+    assertEquals(cwd.relativize(doc).toString(), seen.getFirst().documentPath());
+    assertEquals("文档已提交确认。", seen.getFirst().body());
+  }
+
+  @Test
   void t14HeadlessConfirmStops() {
     var prompt = RejectingDeliveryConfirmPrompt.INSTANCE;
     assertEquals(DeliveryConfirmChoice.STOP,

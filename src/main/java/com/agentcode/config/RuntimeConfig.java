@@ -14,7 +14,8 @@ public record RuntimeConfig(
     boolean stripThinking,
     ModelProtocol protocol,
     boolean openaiSupportsImages,
-    RoleModelSettings roles
+    RoleModelSettings roles,
+    ReasoningEffort reasoningEffort
 ) {
   public static final RuntimeConfig DEFAULTS = new RuntimeConfig(
       "mock", "", "", 16384, 4, 600, 200_000, false, ModelProtocol.ANTHROPIC, false);
@@ -22,6 +23,29 @@ public record RuntimeConfig(
   public RuntimeConfig {
     if (protocol == null) protocol = ModelProtocol.ANTHROPIC;
     if (roles == null) roles = RoleModelSettings.NONE;
+  }
+
+  /** 兼容旧的 11 字段构造。推理强度视为未设置。 */
+  public RuntimeConfig(String model, String baseUrl, String authToken, int maxOutputTokens, int maxRetries,
+      int modelTimeoutSeconds, int contextWindow, boolean stripThinking, ModelProtocol protocol,
+      boolean openaiSupportsImages, RoleModelSettings roles) {
+    this(model, baseUrl, authToken, maxOutputTokens, maxRetries, modelTimeoutSeconds, contextWindow,
+        stripThinking, protocol, openaiSupportsImages, roles, null);
+  }
+
+  /** 内部空值表示未设置，以便合并时区分显式的 default。 */
+  @Override
+  public ReasoningEffort reasoningEffort() {
+    return reasoningEffort == null ? ReasoningEffort.DEFAULT : reasoningEffort;
+  }
+
+  public boolean hasReasoningEffort() {
+    return reasoningEffort != null;
+  }
+
+  public RuntimeConfig withReasoningEffort(ReasoningEffort effort) {
+    return effort == null ? this : new RuntimeConfig(model, baseUrl, authToken, maxOutputTokens, maxRetries,
+        modelTimeoutSeconds, contextWindow, stripThinking, protocol, openaiSupportsImages, roles, effort);
   }
 
   /** 兼容旧的 10 字段构造。未写角色时全部回退会话模型。 */
@@ -126,7 +150,8 @@ public record RuntimeConfig(
         .withStripThinking(overlay.stripThinking)
         .withProtocol(overlay.protocol)
         .withOpenaiSupportsImages(overlay.openaiSupportsImages)
-        .withRoles(this.roles.merge(overlay.roles));
+        .withRoles(this.roles.merge(overlay.roles))
+        .withReasoningEffort(overlay.reasoningEffort);
   }
 
   public static Path homeDir() {
@@ -146,7 +171,7 @@ public record RuntimeConfig(
     return cwd.resolve(".agentcode");
   }
 
-  private static RuntimeConfig copy(
+  private RuntimeConfig copy(
       String model,
       String baseUrl,
       String authToken,
@@ -160,6 +185,6 @@ public record RuntimeConfig(
       RoleModelSettings roles
   ) {
     return new RuntimeConfig(model, baseUrl, authToken, maxOutputTokens, maxRetries, modelTimeoutSeconds,
-        contextWindow, stripThinking, protocol, openaiSupportsImages, roles);
+        contextWindow, stripThinking, protocol, openaiSupportsImages, roles, reasoningEffort);
   }
 }

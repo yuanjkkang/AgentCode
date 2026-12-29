@@ -1,5 +1,8 @@
 package com.agentcode.tui;
 
+import com.agentcode.render.TerminalText;
+
+/** TUI 使用的终端控制序列和文本宽度工具。宽度计算委托给 {@link TerminalText}。 */
 public class Ansi {
   private Ansi() {}
 
@@ -38,47 +41,15 @@ public class Ansi {
   public static final String DISABLE_SGR_MOUSE = "\033[?1000l\033[?1002l\033[?1006l\033[?1015l\033[?9001h";
 
   public static String stripAnsi(String input) {
-    return input.replaceAll("\033\\[[0-9;]*[a-zA-Z]", "");
+    return TerminalText.stripStyles(input);
   }
 
   public static int charDisplayWidth(int codePoint) {
-    if (isZeroWidthCodePoint(codePoint)) {
-      return 0;
-    }
-    if (codePoint >= 0x1100 && (codePoint <= 0x115f || codePoint == 0x2329
-        || codePoint == 0x232a
-        || (codePoint >= 0x2e80 && codePoint <= 0xa4cf && codePoint != 0x303f)
-        || (codePoint >= 0xac00 && codePoint <= 0xd7a3)
-        || (codePoint >= 0xf900 && codePoint <= 0xfaff)
-        || (codePoint >= 0xfe10 && codePoint <= 0xfe19)
-        || (codePoint >= 0xfe30 && codePoint <= 0xfe6f)
-        || (codePoint >= 0xff00 && codePoint <= 0xff60)
-        || (codePoint >= 0xffe0 && codePoint <= 0xffe6)
-        || (codePoint >= 0x1f300 && codePoint <= 0x1faf6)
-        || (codePoint >= 0x20000 && codePoint <= 0x3fffd))) {
-      return 2;
-    }
-    return 1;
-  }
-
-  private static boolean isZeroWidthCodePoint(int codePoint) {
-    int type = Character.getType(codePoint);
-    if (type == Character.NON_SPACING_MARK
-        || type == Character.COMBINING_SPACING_MARK
-        || type == Character.ENCLOSING_MARK
-        || type == Character.FORMAT) {
-      return true;
-    }
-    return codePoint == 0x200D
-        || codePoint == 0xFE0E
-        || codePoint == 0xFE0F
-        || codePoint == 0x20E3
-        || (codePoint >= 0x1F3FB && codePoint <= 0x1F3FF);
+    return TerminalText.charWidth(codePoint);
   }
 
   public static int stringDisplayWidth(String input) {
-    String plain = stripAnsi(input);
-    return plain.codePoints().map(Ansi::charDisplayWidth).sum();
+    return TerminalText.displayWidth(input);
   }
 
   public static String truncatePlain(String input, int width) {

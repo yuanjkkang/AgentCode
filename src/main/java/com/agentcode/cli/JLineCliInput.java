@@ -35,6 +35,15 @@ final class JLineCliInput implements CliInput {
   }
 
   @Override
+  public int terminalWidth() {
+    try {
+      return terminal.getWidth();
+    } catch (RuntimeException ignored) {
+      return 0;
+    }
+  }
+
+  @Override
   public void setInterruptHandler(Runnable handler) {
     previousInterruptHandler = terminal.handle(Signal.INT, signal -> {
       if (handler != null) handler.run();

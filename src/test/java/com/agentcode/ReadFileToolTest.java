@@ -48,10 +48,10 @@ class ReadFileToolTest {
   }
 
   @Test
-  void largeFileDefaultsToFirstFourHundredNumberedLines() throws Exception {
+  void largeFileDefaultsToFirstThousandNumberedLines() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-read-file-large");
     StringBuilder content = new StringBuilder();
-    for (int i = 1; i <= 450; i++) {
+    for (int i = 1; i <= 1050; i++) {
       if (i > 1) content.append('\n');
       content.append("line-").append(i);
     }
@@ -64,9 +64,9 @@ class ReadFileToolTest {
 
     assertTrue(result.ok(), result.output());
     assertTrue(result.output().contains("1|line-1"), result.output());
-    assertTrue(result.output().contains("400|line-400"), result.output());
-    assertFalse(result.output().contains("401|line-401"), result.output());
-    assertTrue(result.output().contains("startLine=401"), result.output());
+    assertTrue(result.output().contains("1000|line-1000"), result.output());
+    assertFalse(result.output().contains("1001|line-1001"), result.output());
+    assertTrue(result.output().contains("startLine=1001"), result.output());
   }
 
   @Test

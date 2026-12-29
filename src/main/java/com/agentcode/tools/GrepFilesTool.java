@@ -22,6 +22,11 @@ import java.util.regex.PatternSyntaxException;
  * 本类不保存调用状态，同一轮的重复搜索由循环缓存。
  */
 public class GrepFilesTool implements ToolDefinition {
+  @Override
+  public boolean canRunInParallel(com.fasterxml.jackson.databind.JsonNode input, ToolContext context) {
+    return WorkspaceFileAccess.canReadInParallel(context, input);
+  }
+
   private static final int DEFAULT_MAX_RESULTS = 100;
   private static final int MAX_LINE_CHARS = 240;
   public static final String CORRECTED_NOTICE = "普通文本没有匹配，已按正则再搜。";
@@ -31,7 +36,7 @@ public class GrepFilesTool implements ToolDefinition {
 
   @Override public String name() { return "grep_files"; }
   @Override public String description() {
-    return "Search text files by substring or regular expression.";
+    return "Search text files by substring or regular expression. Set withContext=true to include surrounding code.";
   }
 
   @Override public JsonNode inputSchema() {
@@ -42,6 +47,7 @@ public class GrepFilesTool implements ToolDefinition {
     props.set("glob", JsonSchemas.stringProp("Optional filename glob, for example *.java"));
     props.set("regex", JsonSchemas.booleanProp("When true, treat pattern as a regular expression. When false, match plain text only. When omitted, plain text is tried first and an obvious regex is retried as regex if nothing matches."));
     props.set("maxResults", JsonSchemas.integerProp("Maximum matches to return (default: 100)"));
+    SearchContextExpander.addSchema(props);
     return JsonSchemas.required(schema, "pattern");
   }
 
@@ -49,6 +55,8 @@ public class GrepFilesTool implements ToolDefinition {
   public ToolResult run(JsonNode input, ToolContext context) throws Exception {
     String pattern = JsonSchemas.text(input, "pattern", "");
     if (pattern.isBlank()) return ToolResult.error("pattern is required");
+    SearchContextExpander.Options options = SearchContextExpander.options(input);
+    if (options.error() != null) return ToolResult.error(options.error());
     WorkspaceFileAccess.ResolvedPath resolved = WorkspaceFileAccess.resolveReadable(
         context, JsonSchemas.text(input, "path", "."));
     if (!resolved.ok()) return ToolResult.error(resolved.error());
@@ -89,21 +97,25 @@ public class GrepFilesTool implements ToolDefinition {
       if (!skip.isBlank()) output = output + "\n" + skip;
       return ToolResult.ok(output);
     }
-    String output = String.join("\n", scan.matches());
+    SearchContextExpander.Expanded expanded = options.enabled()
+        ? SearchContextExpander.expand(context, scan.hits(), options.lines(), false, 200)
+        : new SearchContextExpander.Expanded(String.join("\n", scan.matches()), List.of());
+    String output = expanded.text();
     if (corrected) output = CORRECTED_NOTICE + "\n" + output;
     if (scan.truncated()) {
       output = output + "\n[truncated: maxResults=" + maxResults + "]";
     }
     if (!skip.isBlank()) output = output + "\n" + skip;
-    return ToolResult.ok(output);
+    return expanded.toResult(output);
   }
 
-  private record Scan(List<String> matches, boolean truncated, int skipped) {
+  private record Scan(List<String> matches, List<SearchContextExpander.Hit> hits, boolean truncated, int skipped) {
   }
 
   private static Scan scan(ToolContext context, Path root, String glob, int maxResults,
       String pattern, Pattern compiled) throws Exception {
     List<String> matches = new ArrayList<>();
+    List<SearchContextExpander.Hit> hits = new ArrayList<>();
     boolean truncated = false;
     int skipped = 0;
     var rules = WorkspaceFileAccess.pathRules(context);
@@ -126,7 +138,9 @@ public class GrepFilesTool implements ToolDefinition {
             // 命中路径相对工作区根，子目录搜索的结果也能直接交给 read_file。
             if (shown == null) shown = WorkspaceRelativePath.normalize(context.cwd(), file.toString());
             if (shown.isEmpty()) break;
-            matches.add(shown + ":" + lineNo + ": " + truncate(line));
+            String text = shown + ":" + lineNo + ": " + truncate(line);
+            matches.add(text);
+            hits.add(new SearchContextExpander.Hit(shown, lineNo, text));
             if (matches.size() >= maxResults) {
               truncated = true;
               break;
@@ -138,7 +152,7 @@ public class GrepFilesTool implements ToolDefinition {
         if (truncated) break;
       }
     }
-    return new Scan(matches, truncated, skipped);
+    return new Scan(matches, hits, truncated, skipped);
   }
 
   /** 自动纠正时正则非法不算调用失败，保留普通文本的结果。 */
@@ -162,7 +176,12 @@ public class GrepFilesTool implements ToolDefinition {
         ? (JsonSchemas.bool(input, "regex", false) ? "regex" : "text")
         : "auto";
     return List.of(JsonSchemas.text(input, "pattern", ""), scope, JsonSchemas.text(input, "glob", ""),
-        mode, Integer.toString(maxResults(input)));
+        mode, Integer.toString(maxResults(input)), contextKey(input));
+  }
+
+  private static String contextKey(JsonNode input) {
+    SearchContextExpander.Options options = SearchContextExpander.options(input);
+    return options.error() != null ? options.error() : Integer.toString(options.lines());
   }
 
   /** 取出需要在过程里展示的纠正说明；没有时返回空字符串。 */
@@ -181,6 +200,7 @@ public class GrepFilesTool implements ToolDefinition {
     LinkedHashSet<String> paths = new LinkedHashSet<>();
     for (String line : output.split("\n")) {
       if (line.startsWith("没有匹配")) return List.of();
+      if (SearchContextExpander.isContextLine(line)) continue;
       Matcher matcher = HIT_LINE.matcher(line);
       if (matcher.find()) paths.add(matcher.group(1));
     }
@@ -195,6 +215,12 @@ public class GrepFilesTool implements ToolDefinition {
         || pattern.contains("\\.")
         || pattern.contains("\\w")
         || pattern.contains("[")
+        || pattern.contains("\\(")
+        || pattern.contains("\\)")
+        || pattern.contains("\\s")
+        || pattern.contains("\\d")
+        || pattern.contains("\\b")
+        || pattern.contains(".+")
         || hasUnescapedParen(pattern);
   }
 

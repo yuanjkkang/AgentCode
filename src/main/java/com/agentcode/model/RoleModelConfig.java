@@ -11,9 +11,21 @@ public record RoleModelConfig(
     String model,
     String baseUrl,
     String authToken,
-    ModelProtocol protocol
+    ModelProtocol protocol,
+    boolean useSessionModel
 ) {
   public static final RoleModelConfig EMPTY = new RoleModelConfig(null, null, null, null);
+  /** 显式使用会话模型，合并时压过下层配置。 */
+  public static final RoleModelConfig SESSION = new RoleModelConfig(null, null, null, null, true);
+
+  public RoleModelConfig(String model, String baseUrl, String authToken, ModelProtocol protocol) {
+    this(model, baseUrl, authToken, protocol, false);
+  }
+
+  /** 带独立地址、协议或密钥时，界面不得只改模型名。 */
+  public boolean hasOwnEndpoint() {
+    return baseUrl != null || authToken != null || protocol != null;
+  }
 
   public RoleModelConfig {
     model = blankToNull(model);

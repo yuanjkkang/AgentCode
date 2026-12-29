@@ -15,6 +15,7 @@ public class RoleModelRegistry {
   private final ToolRegistry tools;
   private final boolean mockFlag;
   private final ModelAdapter sessionAdapter;
+  private ModelAdapter exploreAdapter;
   private final Map<ModelRole, ModelAdapter> cache = new EnumMap<>(ModelRole.class);
 
   public RoleModelRegistry(
@@ -37,6 +38,16 @@ public class RoleModelRegistry {
     RoleModelConfig overlay = sessionConfig.roles().of(role);
     if (!overlay.configured()) return sessionAdapter;
     return cache.computeIfAbsent(role, ignored -> ModelAdapterFactory.create(resolve(overlay), tools, mockFlag));
+  }
+
+  /** 探索子循环使用的适配器。配置了独立模型时带会话模型回退。 */
+  public synchronized ModelAdapter exploreAdapter() {
+    if (exploreAdapter == null) {
+      ModelAdapter primary = adapterFor(ModelRole.EXPLORE);
+      exploreAdapter = primary == sessionAdapter || sessionAdapter == null
+          ? primary : new FallbackModelAdapter(primary, sessionAdapter);
+    }
+    return exploreAdapter;
   }
 
   public String displayName(ModelRole role) {

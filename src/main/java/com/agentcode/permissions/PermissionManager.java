@@ -149,6 +149,22 @@ public class PermissionManager {
     lastDenialFeedback = null;
   }
 
+  private final java.util.concurrent.atomic.AtomicLong promptWaitMillis = new java.util.concurrent.atomic.AtomicLong();
+
+  /** 累计等待用户审批的毫秒数，供耗时统计扣除。 */
+  public long promptWaitMillis() {
+    return promptWaitMillis.get();
+  }
+
+  private <T> T timed(java.util.function.Supplier<T> ask) {
+    long start = System.currentTimeMillis();
+    try {
+      return ask.get();
+    } finally {
+      promptWaitMillis.addAndGet(System.currentTimeMillis() - start);
+    }
+  }
+
   public boolean canRead(Path path) {
     Path normalized = normalize(path);
     return !matchesPath(normalized, deniedPaths) && matchesPath(normalized, allowedPaths);
@@ -190,13 +206,13 @@ public class PermissionManager {
     if (!canRead(normalized)) {
       return WritePermission.deny("Write path is not allowed: " + normalized);
     }
-    PermissionResponse response = prompt.askDetailed(new PermissionRequest(
+    PermissionResponse response = timed(() -> prompt.askDetailed(new PermissionRequest(
         PermissionKind.EDIT,
         "Allow edit to " + normalized + "?",
         normalized.toString(),
         List.of(PermissionDecision.ALLOW_ONCE, PermissionDecision.ALLOW_ALWAYS, PermissionDecision.ALLOW_TURN,
             PermissionDecision.ALLOW_ALL_TURN,
-            PermissionDecision.DENY_ONCE, PermissionDecision.DENY_ALWAYS, PermissionDecision.DENY_WITH_FEEDBACK)));
+            PermissionDecision.DENY_ONCE, PermissionDecision.DENY_ALWAYS, PermissionDecision.DENY_WITH_FEEDBACK))));
     PermissionDecision decision = response.decision();
     rememberFeedback(response);
     applyEditDecision(normalized, decision);
@@ -276,9 +292,9 @@ public class PermissionManager {
     List<CommandRemember> rememberChoices = needsCommandApproval
         ? List.of(CommandRemember.NONE, CommandRemember.TURN, CommandRemember.ALWAYS)
         : List.of();
-    CommandApprovalDecision decision = approvalPrompt.approve(new CommandApprovalRequest(
+    CommandApprovalDecision decision = timed(() -> approvalPrompt.approve(new CommandApprovalRequest(
         signature, needsCommandApproval, highStakes, needsNetwork, pendingHosts, pendingOutside,
-        needsCommandApproval, rememberChoices));
+        needsCommandApproval, rememberChoices)));
     if (decision == null || !decision.commandAllowed()) {
       String reason = highStakes == null ? signature : highStakes;
       return CommandAuthorization.deny("Command requires approval: " + reason);

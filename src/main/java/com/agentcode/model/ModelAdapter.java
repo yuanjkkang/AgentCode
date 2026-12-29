@@ -25,6 +25,16 @@ public interface ModelAdapter {
     return next(messages, listener);
   }
 
+  /** 带请求选项的调用。默认忽略选项，保持旧实现行为。 */
+  default AgentStep next(
+      List<ChatMessage> messages,
+      AgentLoopListener listener,
+      List<ToolDefinition> visibleTools,
+      ModelCallOptions options
+  ) throws Exception {
+    return next(messages, listener, visibleTools);
+  }
+
   /** 当前模型本次请求能否接收图片。默认不能看图。 */
   default boolean supportsImages() {
     return false;

@@ -10,6 +10,11 @@ import com.agentcode.tool.ToolResult;
 
 /** 只读查看当前分支和变更文件。非仓库时返回说明，不把本轮打成失败。 */
 public class GitStatusTool implements ToolDefinition {
+  @Override
+  public boolean canRunInParallel(com.fasterxml.jackson.databind.JsonNode input, ToolContext context) {
+    return true;
+  }
+
   private final GitQueryService queryService;
 
   public GitStatusTool() {

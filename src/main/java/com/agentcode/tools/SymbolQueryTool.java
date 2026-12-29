@@ -17,9 +17,14 @@ import java.util.List;
 /**
  * 只读符号查询。定义、引用和实现共用同一套参数、范围和失败说明。
  *
- * <p>查询结果只算检索证据。情报失败时返回固定说明，本轮继续。
+ * <p>单行查询结果只算检索证据；带上下文时把对应路径放进结果的附带信息。情报失败时返回固定说明，本轮继续。
  */
 public final class SymbolQueryTool implements ToolDefinition {
+  @Override
+  public boolean canRunInParallel(com.fasterxml.jackson.databind.JsonNode input, ToolContext context) {
+    return WorkspaceFileAccess.canReadInParallel(context, input);
+  }
+
   public enum Kind {
     DEFINITION,
     REFERENCES,
@@ -54,9 +59,9 @@ public final class SymbolQueryTool implements ToolDefinition {
   @Override
   public String description() {
     return switch (kind) {
-      case DEFINITION -> "Find where a symbol is defined. Returns path and line. Duplicate names are all listed.";
-      case REFERENCES -> "Find Java references of a symbol. Search hits are not behavior evidence.";
-      case IMPLEMENTATIONS -> "Find Java types that implement or extend a symbol.";
+      case DEFINITION -> "Find where a symbol is defined. Returns path and line. Duplicate names are all listed. Set withContext=true to include surrounding code.";
+      case REFERENCES -> "Find Java references of a symbol. Single-line hits are not behavior evidence. Set withContext=true to include surrounding code and the enclosing method.";
+      case IMPLEMENTATIONS -> "Find Java types that implement or extend a symbol. Set withContext=true to include surrounding code.";
     };
   }
 
@@ -66,6 +71,7 @@ public final class SymbolQueryTool implements ToolDefinition {
     ObjectNode props = schema.putObject("properties");
     props.set("symbol", JsonSchemas.stringProp("Symbol name to look up"));
     props.set("path", JsonSchemas.stringProp("Optional file or directory to narrow the search"));
+    SearchContextExpander.addSchema(props);
     return JsonSchemas.required(schema, "symbol");
   }
 
@@ -73,6 +79,8 @@ public final class SymbolQueryTool implements ToolDefinition {
   public ToolResult run(JsonNode input, ToolContext context) {
     String symbol = JsonSchemas.text(input, "symbol", "");
     if (symbol.isBlank()) return ToolResult.error("symbol is required");
+    SearchContextExpander.Options options = SearchContextExpander.options(input);
+    if (options.error() != null) return ToolResult.error(options.error());
     String scope = null;
     String rawPath = JsonSchemas.text(input, "path", "");
     if (!rawPath.isBlank()) {
@@ -95,6 +103,19 @@ public final class SymbolQueryTool implements ToolDefinition {
     }
     if (result.hits().isEmpty()) {
       return ToolResult.ok(emptyMessage(symbol));
+    }
+    if (options.enabled()) {
+      boolean typeReference = kind == Kind.REFERENCES && isType(context.cwd(), symbol);
+      List<SearchContextExpander.Hit> hits = new ArrayList<>();
+      for (SymbolQueryHit hit : result.hits()) {
+        hits.add(new SearchContextExpander.Hit(hit.path(), hit.line(), formatHit(hit)));
+      }
+      var expanded = SearchContextExpander.expand(context, hits, options.lines(), typeReference, 300);
+      String output = withNotes(result, expanded.text());
+      if (typeReference) {
+        output = output + "\n" + TYPE_REFERENCE_NOTICE + "可以用 grep_files 并设置 withContext=true 搜索字段上的方法调用。";
+      }
+      return expanded.toResult(output);
     }
     String output = formatHits(result);
     if (kind == Kind.REFERENCES && isType(context.cwd(), symbol)) {
@@ -124,6 +145,12 @@ public final class SymbolQueryTool implements ToolDefinition {
     for (SymbolQueryHit hit : result.hits()) {
       lines.add(formatHit(hit));
     }
+    return withNotes(result, String.join("\n", lines));
+  }
+
+  private static String withNotes(SymbolQueryResult result, String body) {
+    List<String> lines = new ArrayList<>();
+    lines.add(body);
     if (result.hits().size() > 1) {
       lines.add("同名符号已全部列出。下一步：指定路径缩小范围，或先读这些候选文件。");
     }

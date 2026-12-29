@@ -12,6 +12,11 @@ import java.net.http.HttpResponse;
 import java.time.Duration;
 
 public class WebFetchTool implements ToolDefinition {
+  @Override
+  public boolean canRunInParallel(com.fasterxml.jackson.databind.JsonNode input, ToolContext context) {
+    return true;
+  }
+
   private final HttpClient client = HttpClient.newBuilder()
       .connectTimeout(Duration.ofSeconds(15))
       .followRedirects(java.net.http.HttpClient.Redirect.NEVER)

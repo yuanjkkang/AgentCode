@@ -315,6 +315,7 @@ public class AgentCodeCli implements Callable<Integer> {
         session.messages.add(new ChatMessage.UserMessage(input));
         session.pendingUnsavedBeforeTurn = Math.max(0, session.messages.size() - session.savedCount);
         session.consoleStreamedThisTurn = false;
+        CliTerminalOutput.beginTurn(cliInput);
         session.turns.prepare();
         cliInput.setInterruptHandler(() -> {
             System.out.println("正在停止");
@@ -329,6 +330,7 @@ public class AgentCodeCli implements Callable<Integer> {
         try {
             session.messages = new ArrayList<>(session.turns.runTurn(session.messages));
         } catch (Exception error) {
+            if (CliTerminalOutput.flush()) System.out.println();
             // 本轮失败后留在当前会话，打印原因和下一步，不把异常抛回进程入口。
             var failure = com.agentcode.core.TurnFailureText.from(
                     error, session.config == null ? null : session.config.authToken());
@@ -337,6 +339,8 @@ public class AgentCodeCli implements Callable<Integer> {
             session.messages.add(new ChatMessage.AssistantMessage(failure.display()));
             printedFailure = true;
         } finally {
+            if (CliTerminalOutput.flush()) System.out.println();
+            CliTerminalOutput.endTurn();
             cliInput.clearInterruptHandler();
             session.mode.endTurn();
             session.persistMode();
@@ -347,7 +351,7 @@ public class AgentCodeCli implements Callable<Integer> {
                     .filter(ChatMessage.AssistantMessage.class::isInstance)
                     .map(ChatMessage.AssistantMessage.class::cast)
                     .reduce((first, second) -> second)
-                    .ifPresent(message -> System.out.println(message.content()));
+                    .ifPresent(message -> System.out.println(CliTerminalOutput.format(message.content(), cliInput)));
         }
     }
 

@@ -19,6 +19,7 @@ public final class SlashCommandCatalog {
       command("/worktrees", "List Git worktrees for this repository"),
       command("/model", "Show or switch active model"),
       command("/protocol", "Show or switch model protocol"),
+      command("/effort", "Show or switch reasoning effort"),
       command("/mcp", "Show MCP server and tool status"),
       command("/memory", "List, add, or delete persistent memories"),
       command("/experience", "Show the last completed turn experience chain"),

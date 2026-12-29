@@ -134,7 +134,7 @@ final class HeadlessRunner {
       roleModels = new com.agentcode.model.RoleModelRegistry(
           runtime.config(), runtime.tools(), true, model);
       com.agentcode.tools.ExploreTool.bindModel(
-          runtime.tools(), roleModels.adapterFor(com.agentcode.model.ModelRole.EXPLORE));
+          runtime.tools(), roleModels.exploreAdapter());
     }
     session.roleModels = roleModels;
     session.projectMapService = runtime.projectMapService();
@@ -171,6 +171,9 @@ final class HeadlessRunner {
     session.loop.setVerifyAfterEdit(true);
     session.loop.setSessionEditTracker(session.editTracker);
     session.loop.setEvidenceLedger(session.evidenceLedger);
+    session.loop.setEffortSettings(runtime.config().reasoningEffort(), session.effortFallback);
+    session.loop.setResponseSurface(com.agentcode.instructions.ResponseSurface.TEXT);
+    session.loop.setTurnMetricsRecorder(session.turnMetrics);
 
     err.println("sessionId: " + session.sessionId);
     if (resumeTarget != null && !resumeTarget.isBlank() && session.strategy != null) {
@@ -207,7 +210,8 @@ final class HeadlessRunner {
         || ignoreInvalid) {
       exitCode = HeadlessExit.RUNTIME.code();
     }
-    String stdout = formatStdout(parsed.outputFormat(), result, session.sessionId, exitCode, report, tests);
+    String stdout = formatStdout(parsed.outputFormat(), result, session.sessionId, exitCode, report, tests,
+        session.turnMetrics == null ? null : session.turnMetrics.latest());
     return new Outcome(exitCode, stdout, errBuffer.toString(StandardCharsets.UTF_8), session.sessionId);
   }
 
@@ -257,13 +261,19 @@ final class HeadlessRunner {
         .anyMatch(message -> message.content() != null && message.content().contains(needle));
   }
 
+  private static String formatStdout(HeadlessLaunch.OutputFormat format, String result, String sessionId,
+      int exitCode, TurnReport report, TestRunStore tests) throws Exception {
+    return formatStdout(format, result, sessionId, exitCode, report, tests, null);
+  }
+
   private static String formatStdout(
       HeadlessLaunch.OutputFormat format,
       String result,
       String sessionId,
       int exitCode,
       TurnReport report,
-      TestRunStore tests
+      TestRunStore tests,
+      com.agentcode.evaluation.TurnMetrics metrics
   ) throws Exception {
     if (format == HeadlessLaunch.OutputFormat.JSON) {
       ObjectNode json = MAPPER.createObjectNode();
@@ -288,6 +298,7 @@ final class HeadlessRunner {
         }
       }
       json.put("skippedDiffReview", report.skippedDiffReview());
+      json.set("metrics", MAPPER.valueToTree(metrics));
       return MAPPER.writeValueAsString(json);
     }
     StringBuilder out = new StringBuilder(result == null ? "" : result);

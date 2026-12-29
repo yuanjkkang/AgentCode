@@ -27,6 +27,7 @@ import java.nio.file.Path;
  * {@code turnIntent} 缺省为修改轮；评估轮由主循环写到单次调用副本上。
  * 未注入 {@link DeliveryController} 时不追加交付拦截。
  * 未注入 {@link EvidenceLedger} 时不记录、不核对阅读证据。
+ * {@code turnCallScope} 由主循环每轮创建；未提供时探索子循环使用默认推理强度。
  */
 public record ToolContext(
     Path cwd,
@@ -44,7 +45,8 @@ public record ToolContext(
     int maxSteps,
     TurnIntent turnIntent,
     DeliveryController deliveryController,
-    EvidenceLedger evidenceLedger
+    EvidenceLedger evidenceLedger,
+    TurnCallScope turnCallScope
 ) {
 
   public ToolContext(Path cwd, PermissionManager permissions) {
@@ -111,6 +113,17 @@ public record ToolContext(
     this(cwd, permissions, toolCallId, turnId, fileReviewPrompt, modeController, pathRuleService,
         secretReadPrompt, headless, testRunStore, hookService, supportsImages, maxSteps, turnIntent,
         deliveryController, null);
+  }
+
+  /** 兼容旧的 16 字段构造。 */
+  public ToolContext(Path cwd, PermissionManager permissions, String toolCallId, String turnId,
+      FileReviewPrompt fileReviewPrompt, ModeController modeController, PathRuleService pathRuleService,
+      SecretReadPrompt secretReadPrompt, boolean headless, TestRunStore testRunStore, HookService hookService,
+      boolean supportsImages, int maxSteps, TurnIntent turnIntent, DeliveryController deliveryController,
+      EvidenceLedger evidenceLedger) {
+    this(cwd, permissions, toolCallId, turnId, fileReviewPrompt, modeController, pathRuleService,
+        secretReadPrompt, headless, testRunStore, hookService, supportsImages, maxSteps, turnIntent,
+        deliveryController, evidenceLedger, null);
   }
 
   public ToolContext {
@@ -220,7 +233,13 @@ public record ToolContext(
         this.deliveryController, evidenceLedger);
   }
 
-  private static ToolContext copy(
+  public ToolContext withTurnCallScope(TurnCallScope turnCallScope) {
+    return new ToolContext(cwd, permissions, toolCallId, turnId, fileReviewPrompt,
+        modeController, pathRuleService, secretReadPrompt, headless, testRunStore, hookService,
+        supportsImages, maxSteps, turnIntent, deliveryController, evidenceLedger, turnCallScope);
+  }
+
+  private ToolContext copy(
       Path cwd,
       PermissionManager permissions,
       String toolCallId,
@@ -240,6 +259,6 @@ public record ToolContext(
   ) {
     return new ToolContext(cwd, permissions, toolCallId, turnId, fileReviewPrompt,
         modeController, pathRuleService, secretReadPrompt, headless, testRunStore, hookService,
-        supportsImages, maxSteps, turnIntent, deliveryController, evidenceLedger);
+        supportsImages, maxSteps, turnIntent, deliveryController, evidenceLedger, turnCallScope);
   }
 }

@@ -55,6 +55,7 @@ class AgentCodeWebServerPlanConfirmTest {
 
       JsonNode pending = waitFor(port, "pendingPlanConfirm");
       assertTrue(pending.path("planText").asText().contains("改 README"));
+      assertTrue(pending.path("renderedHtml").asText().contains("<p>"));
       assertEquals(200, postStatus(port, "/api/plan-confirms/" + pending.path("id").asText(),
           "{\"choice\":\"EXECUTE_ASK\"}"));
 

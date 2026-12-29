@@ -13,6 +13,11 @@ import com.agentcode.tool.ToolResult;
  * <p>主会话只收回摘要和引用路径。探索失败时返回原因，本轮继续。
  */
 public final class ExploreTool implements ToolDefinition {
+  @Override
+  public boolean canRunInParallel(com.fasterxml.jackson.databind.JsonNode input, ToolContext context) {
+    return true;
+  }
+
   private final SubagentRunner runner;
 
   public ExploreTool(SubagentRunner runner) {
@@ -45,7 +50,8 @@ public final class ExploreTool implements ToolDefinition {
   @Override public String name() { return "explore"; }
 
   @Override public String description() {
-    return "Run a read-only exploration in an independent context and return a summary with cited paths.";
+    return "Run a read-only exploration in an independent context and return a summary with cited paths. "
+        + "Issue several independent explore calls in the same response to run up to 3 in parallel.";
   }
 
   @Override public JsonNode inputSchema() {

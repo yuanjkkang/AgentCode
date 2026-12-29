@@ -22,7 +22,9 @@ import java.util.Set;
  * 可读检查只用于读工具；写权限仍由 {@code FileReviewService} 询问。
  */
 public final class WorkspaceFileAccess {
-  static final int DEFAULT_READ_LINES = 400;
+  static final int DEFAULT_READ_LINES = 1000;
+  // 低于单条结果被替换成预览的阈值。
+  static final int DEFAULT_READ_CHARS = 40_000;
   static final int MAX_FILE_BYTES = 10_485_760;
   static final int MAX_WALK_DEPTH = 20;
   static final Set<String> EXCLUDED_DIRS = Set.of(
@@ -62,6 +64,24 @@ public final class WorkspaceFileAccess {
       return new ResolvedPath(null, "Path is not allowed: " + resolved);
     }
     return new ResolvedPath(resolved, null);
+  }
+
+  /** 可能弹出敏感读取确认的调用不并行，避免同时出现多个确认。 */
+  static boolean canReadInParallel(ToolContext context, com.fasterxml.jackson.databind.JsonNode input) {
+    if (context == null || context.cwd() == null) return false;
+    try {
+      for (String field : new String[] {"path", "file_path", "filepath", "filePath"}) {
+        String raw = JsonSchemas.text(input, field, "");
+        if (raw.isBlank()) continue;
+        Path resolved = CanonicalPath.resolve(context.cwd().resolve(raw));
+        PathRuleService rules = context.pathRuleService() != null
+            ? context.pathRuleService() : PathRuleService.defaultFor(context.cwd());
+        if (rules.canOfferSecretRead(resolved)) return false;
+      }
+      return true;
+    } catch (RuntimeException invalid) {
+      return false;
+    }
   }
 
   /**

@@ -1,72 +1,43 @@
 package com.agentcode.tui;
 
+import com.agentcode.render.TerminalMarkdownRenderer;
+import java.util.LinkedHashMap;
+import java.util.Map;
+
+/**
+ * TUI 的 Markdown 排版入口，实际排版交给 {@link TerminalMarkdownRenderer}。
+ *
+ * <p>流式输出时整份会话记录会反复重绘，这里缓存最近的结果，避免重复解析历史回答。
+ */
 public class MarkdownRenderer {
+  private static final int CACHE_SIZE = 256;
+  private static final Map<Key, String> CACHE = new LinkedHashMap<>(64, 0.75f, true) {
+    @Override
+    protected boolean removeEldestEntry(Map.Entry<Key, String> eldest) {
+      return size() > CACHE_SIZE;
+    }
+  };
+
+  private record Key(String input, int width) {
+  }
+
   private MarkdownRenderer() {}
 
   public static String render(String input) {
+    return render(input, TerminalMarkdownRenderer.DEFAULT_WIDTH);
+  }
+
+  public static String render(String input, int width) {
     if (input == null || input.isBlank()) return input == null ? "" : input;
-    var sb = new StringBuilder();
-    boolean inCodeBlock = false;
-    for (String line : input.split("\n")) {
-      if (sb.length() > 0) sb.append("\n");
-      String formatted = line;
-
-      if (line.startsWith("```")) {
-        inCodeBlock = !inCodeBlock;
-        sb.append(Ansi.DIM).append(line).append(Ansi.RESET);
-        continue;
-      }
-
-      if (inCodeBlock) {
-        sb.append(Ansi.DIM).append(line).append(Ansi.RESET);
-        continue;
-      }
-
-      if (line.trim().matches("^\\|\\s*:?-+:?\\s*\\|.*$")) {
-        sb.append(Ansi.DIM).append(line.replace("|", " ").trim()).append(Ansi.RESET);
-        continue;
-      }
-
-      if (line.trim().startsWith("|") && line.trim().endsWith("|")) {
-        String trimmed = line.trim();
-        String[] cells = trimmed.substring(1, trimmed.length() - 1).split("\\|");
-        var cellParts = new java.util.ArrayList<String>();
-        for (String cell : cells) {
-          cellParts.add(cell.trim());
-        }
-        sb.append(String.join(" " + Ansi.DIM + "|" + Ansi.RESET + " ", cellParts));
-        continue;
-      }
-
-      if (line.startsWith("### ")) {
-        sb.append(Ansi.CYAN).append(Ansi.BOLD).append(line.substring(4)).append(Ansi.RESET);
-        continue;
-      }
-
-      if (line.startsWith("## ")) {
-        sb.append(Ansi.CYAN).append(Ansi.BOLD).append(line.substring(3)).append(Ansi.RESET);
-        continue;
-      }
-
-      if (line.startsWith("# ")) {
-        sb.append(Ansi.CYAN).append(Ansi.BOLD).append(line.substring(2)).append(Ansi.RESET);
-        continue;
-      }
-
-      if (line.startsWith("> ")) {
-        sb.append(Ansi.DIM).append(line).append(Ansi.RESET);
-        continue;
-      }
-
-      if (line.matches("^\\s*[-*]\\s+.*")) {
-        formatted = line.replaceAll("^\\s*[-*]\\s+", Ansi.YELLOW + "•" + Ansi.RESET + " ");
-      }
-
-      formatted = formatted.replaceAll("`([^`]+)`", Ansi.MAGENTA + "$1" + Ansi.RESET);
-      formatted = formatted.replaceAll("\\*\\*([^*]+)\\*\\*", Ansi.BOLD + "$1" + Ansi.RESET);
-
-      sb.append(formatted);
+    var key = new Key(input, width);
+    synchronized (CACHE) {
+      String cached = CACHE.get(key);
+      if (cached != null) return cached;
     }
-    return sb.toString();
+    String rendered = TerminalMarkdownRenderer.render(input, width, true);
+    synchronized (CACHE) {
+      CACHE.put(key, rendered);
+    }
+    return rendered;
   }
 }

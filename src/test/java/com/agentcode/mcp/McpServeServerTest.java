@@ -65,6 +65,15 @@ class McpServeServerTest {
   }
 
   @Test
+  void searchWithContextIsAvailable() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-mcp-context");
+    Files.writeString(cwd.resolve("App.java"), "class App {}\n// neighbour\n");
+    JsonNode result = callTool(cwd, "grep_files",
+        MAPPER.createObjectNode().put("pattern", "class App").put("withContext", true));
+    assertTrue(result.toString().contains("neighbour"), result.toString());
+  }
+
+  @Test
   void t22SubdirectorySearchReturnsWorkspaceRelativePath() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-mcp-grep");
     Files.createDirectories(cwd.resolve("src/main"));

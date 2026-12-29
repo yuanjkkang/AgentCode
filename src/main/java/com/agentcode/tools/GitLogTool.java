@@ -10,6 +10,11 @@ import com.agentcode.tool.ToolResult;
 
 /** 只读查看最近提交摘要。默认 20 条，最多 50 条。 */
 public class GitLogTool implements ToolDefinition {
+  @Override
+  public boolean canRunInParallel(com.fasterxml.jackson.databind.JsonNode input, ToolContext context) {
+    return true;
+  }
+
   private final GitQueryService queryService;
 
   public GitLogTool() {

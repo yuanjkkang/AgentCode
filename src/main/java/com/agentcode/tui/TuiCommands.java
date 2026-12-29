@@ -52,6 +52,7 @@ final class TuiCommands {
     if (text.equals("/model")) { app.addEntry(assistant(app.nextEntryId(), app.modelName())); return true; }
     if (text.startsWith("/model ")) { app.switchModel(text.substring("/model ".length()).trim()); return true; }
     if (text.equals("/protocol") || text.startsWith("/protocol ")) { app.switchProtocol(text); return true; }
+    if (com.agentcode.command.EffortCommands.isEffortCommand(text)) { app.switchProtocol(text); return true; }
     if (tryLocalShortcut(text, app)) return true;
     if (text.equals("/memory") || text.startsWith("/memory ")) {
       app.addEntry(assistant(app.nextEntryId(), SlashCommandHandlers.runMemory(
@@ -120,12 +121,14 @@ final class TuiCommands {
         + "\nmode=" + app.modeLabel()
         + "\nmodel=" + app.modelName()
         + "\nprotocol=" + app.protocolName()
+        + "\neffort=" + app.effortName()
         + "\nsandbox=" + app.sandboxLabel()
         + "\ntools=" + app.toolCount()
         + "\nskills=" + (app.skillCount() >= 0 ? app.skillCount() : "?")
         + "\nmcp=" + (app.mcpToolCount() >= 0 ? app.mcpToolCount() : "?")
         + "\nctx=" + (stats != null ? stats.estimatedTokens() + " est tokens, level=" + stats.warningLevel() : "?")
-        + deliveryStatus(app);
+        + deliveryStatus(app)
+        + app.recentMetrics();
   }
 
   private static String deliveryStatus(TuiApp app) {

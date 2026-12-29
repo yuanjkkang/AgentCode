@@ -33,6 +33,7 @@ public final class SubagentRunner {
   private static final String SYSTEM_PROMPT = """
       你是只读探索助手。只使用只读工具查找信息，结束时给出摘要和引用路径。
       不要改文件，不要提问，不要跑命令，不要再发起探索。
+      摘要用纯文字，不画图；可使用带上下文的检索（withContext=true）。
       """;
 
   private volatile ModelAdapter model;
@@ -95,9 +96,11 @@ public final class SubagentRunner {
     try {
       ToolContext childContext = childContext(parentContext);
       PathCollector collector = new PathCollector(parentContext.cwd());
+      collector.scope = parentContext.turnCallScope();
       int steps = maxStepsOverride > 0 ? maxStepsOverride : maxSteps;
       AgentLoop loop = new AgentLoop(model, tools, childContext, steps, collector, 200_000);
       loop.setEvidenceCheckEnabled(false);
+      loop.setNestedCallScope(parentContext.turnCallScope());
       if (hookService != null) {
         loop.setHookService(hookService);
         loop.setRunStopHook(false);
@@ -132,7 +135,8 @@ public final class SubagentRunner {
         .withHookService(parent.hookService())
         .withSupportsImages(parent.supportsImages())
         .withMaxSteps(parent.maxSteps())
-        .withDeliveryController(parent.deliveryController());
+        .withDeliveryController(parent.deliveryController())
+        .withTurnCallScope(parent.turnCallScope());
   }
 
   private static String lastAssistant(List<ChatMessage> messages) {
@@ -177,6 +181,20 @@ public final class SubagentRunner {
     private final Set<String> readPaths = new LinkedHashSet<>();
     private final Path cwd;
     private JsonNode lastInput;
+    private com.agentcode.tool.TurnCallScope scope;
+
+    @Override
+    public void onContextRead(List<String> contextPaths) {
+      for (String raw : contextPaths) {
+        String path = collect(raw);
+        if (!path.isEmpty()) readPaths.add(path);
+      }
+    }
+
+    @Override
+    public void onModelNotice(String content) {
+      if (scope != null) scope.notice(content);
+    }
 
     PathCollector(Path cwd) {
       this.cwd = cwd;
@@ -238,6 +256,7 @@ public final class SubagentRunner {
     /** 从查询结果行里抽出相对路径。没有路径的说明行跳过。 */
     private static void collectQueryPaths(String output, Set<String> paths) {
       for (String line : output.split("\n")) {
+        if (com.agentcode.tools.SearchContextExpander.isContextLine(line)) continue;
         String trimmed = line.trim();
         if (trimmed.isBlank() || trimmed.startsWith("没有找到") || trimmed.startsWith("同名")
             || trimmed.startsWith("已截断") || trimmed.startsWith("情报") || trimmed.startsWith("当前语言")

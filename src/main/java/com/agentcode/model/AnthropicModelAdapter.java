@@ -72,9 +72,19 @@ public class AnthropicModelAdapter implements ModelAdapter {
   @Override
   public AgentStep next(List<ChatMessage> messages, AgentLoopListener listener,
       List<ToolDefinition> visibleTools) throws Exception {
+    return next(messages, listener, visibleTools, ModelCallOptions.NONE);
+  }
+
+  @Override
+  public AgentStep next(List<ChatMessage> messages, AgentLoopListener listener,
+      List<ToolDefinition> visibleTools, ModelCallOptions options) throws Exception {
+    ModelCallOptions resolved = options == null ? ModelCallOptions.NONE : options;
     ObjectNode body = buildRequestBody(messages, visibleTools);
     body.put("stream", true);
-    return sendStreaming(body, listener == null ? AgentLoopListener.NOOP : listener);
+    if (OptionalRequestFields.shouldSendEffort(this, resolved)) {
+      body.putObject("output_config").put("effort", resolved.effort().protocolValue());
+    }
+    return sendStreaming(body, listener == null ? AgentLoopListener.NOOP : listener, resolved);
   }
 
   private ObjectNode buildRequestBody(List<ChatMessage> messages) {
@@ -158,7 +168,8 @@ public class AnthropicModelAdapter implements ModelAdapter {
     throw new IllegalStateException("Model request failed after retries");
   }
 
-  private AgentStep sendStreaming(ObjectNode body, AgentLoopListener listener) throws Exception {
+  private AgentStep sendStreaming(ObjectNode body, AgentLoopListener listener, ModelCallOptions options)
+      throws Exception {
     int attempts = Math.max(1, config.maxRetries() + 1);
     URI endpoint = endpointUri();
     for (int attempt = 1; attempt <= attempts; attempt++) {
@@ -183,6 +194,12 @@ public class AnthropicModelAdapter implements ModelAdapter {
         return parseStreamingResponse(response.body(), listener);
       }
       String errorBody = new String(response.body().readAllBytes(), StandardCharsets.UTF_8);
+      // 去掉被拒绝的可选字段后立即重发，不占普通重试次数。
+      if (OptionalRequestFields.dropRejectedEffort(this, body, "output_config", options,
+          response.statusCode(), errorBody, listener)) {
+        attempt--;
+        continue;
+      }
       if (attempt == attempts || (response.statusCode() != 429 && response.statusCode() < 500)) {
         throw modelFailure(response.statusCode(), errorBody);
       }

@@ -54,7 +54,7 @@ final class RuntimeAssembler {
     ToolRegistry bootstrapTools = DefaultTools.createMcp(services, mcpCatalog);
     ModelAdapter model = ModelAdapterFactory.create(config, bootstrapTools, mock);
     RoleModelRegistry roleModels = new RoleModelRegistry(config, bootstrapTools, mock, model);
-    ModelAdapter exploreModel = roleModels.adapterFor(ModelRole.EXPLORE);
+    ModelAdapter exploreModel = roleModels.exploreAdapter();
     var explore = new com.agentcode.tools.ExploreTool(new com.agentcode.subagent.SubagentRunner(
         exploreModel, 128, com.agentcode.subagent.SubagentRunner.subagentTools(bootstrapTools)));
     ToolRegistry tools = DefaultTools.create(services, mcpCatalog, explore);

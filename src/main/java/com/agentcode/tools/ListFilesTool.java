@@ -11,6 +11,11 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class ListFilesTool implements ToolDefinition {
+  @Override
+  public boolean canRunInParallel(com.fasterxml.jackson.databind.JsonNode input, ToolContext context) {
+    return WorkspaceFileAccess.canReadInParallel(context, input);
+  }
+
   @Override public String name() { return "list_files"; }
   @Override public String description() { return "List files in a directory."; }
   @Override

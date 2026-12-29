@@ -28,6 +28,18 @@ public class ConfigLoader {
     return config;
   }
 
+  /** 项目配置是否定义了探索角色。清除该角色时据此决定要不要写入覆盖标记。 */
+  public static boolean projectDefinesExploreRole(Path cwd) {
+    if (cwd == null) return false;
+    Path path = RuntimeConfig.projectDir(cwd).resolve("settings.json");
+    if (!Files.exists(path)) return false;
+    try {
+      return readRoles(MAPPER.readTree(path.toFile())).explore().configured();
+    } catch (Exception unreadable) {
+      return false;
+    }
+  }
+
   /** 把 CLI 覆盖项合并到已加载配置之上。 */
   public static RuntimeConfig applyCliOverrides(RuntimeConfig base, CliOverrides overrides) {
     if (overrides == null) return base;
@@ -60,6 +72,7 @@ public class ConfigLoader {
     json.put("stripThinking", config.stripThinking());
     json.put("protocol", config.protocol().protocolValue());
     json.put("openaiSupportsImages", config.openaiSupportsImages());
+    if (config.hasReasoningEffort()) json.put("reasoningEffort", config.reasoningEffort().protocolValue());
     writeRoles(json, config.roles());
     Files.writeString(path, MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(json) + "\n");
   }
@@ -76,6 +89,8 @@ public class ConfigLoader {
         .withModelTimeoutSeconds(envInt("AGENTCODE_MODEL_TIMEOUT_SECONDS", 0))
         .withContextWindow(envInt("AGENTCODE_CONTEXT_WINDOW", 0))
         .withStripThinking(envBool("AGENTCODE_STRIP_THINKING"));
+    String effort = env("AGENTCODE_REASONING_EFFORT");
+    if (effort != null) config = config.withReasoningEffort(ReasoningEffort.fromProtocolValue(effort));
     String protocol = env("AGENTCODE_PROTOCOL");
     if (protocol != null) {
       config = config.withProtocol(ModelProtocol.fromProtocolValue(protocol));
@@ -104,7 +119,8 @@ public class ConfigLoader {
         json.has("protocol") ? ModelProtocol.fromProtocolValue(json.path("protocol").asText()) : null,
         json.path("openaiSupportsImages").asBoolean(false),
         readRoles(json));
-    return overlay;
+    String effort = json.path("reasoningEffort").asText("");
+    return effort.isBlank() ? overlay : overlay.withReasoningEffort(ReasoningEffort.fromProtocolValue(effort));
   }
 
   private static RuntimeConfig mergeFile(RuntimeConfig base, Path path) {
@@ -148,6 +164,10 @@ public class ConfigLoader {
   }
 
   private static void writeRole(ObjectNode parent, String name, com.agentcode.model.RoleModelConfig role) {
+    if (role != null && role.useSessionModel()) {
+      parent.putObject(name).put("useSessionModel", true);
+      return;
+    }
     if (role == null || !role.configured()) return;
     ObjectNode node = parent.putObject(name);
     if (role.model() != null) node.put("model", role.model());
@@ -168,6 +188,7 @@ public class ConfigLoader {
 
   private static com.agentcode.model.RoleModelConfig readRole(JsonNode node) {
     if (node == null || !node.isObject()) return com.agentcode.model.RoleModelConfig.EMPTY;
+    if (node.path("useSessionModel").asBoolean(false)) return com.agentcode.model.RoleModelConfig.SESSION;
     ModelProtocol protocol = null;
     if (node.has("protocol") && !node.path("protocol").asText("").isBlank()) {
       protocol = ModelProtocol.fromProtocolValue(node.path("protocol").asText());
