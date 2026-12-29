@@ -44,6 +44,7 @@ import com.agentcode.model.ModelAdapter;
 import com.agentcode.session.CheckContext;
 import com.agentcode.session.EvidenceChecker;
 import com.agentcode.session.EvidenceKind;
+import com.agentcode.tools.GrepFilesTool;
 import com.agentcode.session.EvidenceLedger;
 import com.agentcode.tool.SessionEditTracker;
 import com.agentcode.tool.TestRunResult;
@@ -81,6 +82,7 @@ public class AgentLoop {
   private static final int DEFAULT_COMPACT_TAIL_MESSAGES = 8;
   private static final int MAX_EMPTY_RESPONSE_RETRIES = 2;
   private static final String INTERRUPTED_MESSAGE = "(Interrupted)";
+  private static final String SEARCH_REUSED_NOTICE = "本轮已经搜过。";
 
   private final ModelAdapter model;
   private final ToolRegistry tools;
@@ -398,19 +400,16 @@ public class AgentLoop {
 
   /** 写文件或跑命令成功后立刻失效摘要和符号情报，后续请求重新扫描。 */
   private void invalidateRepoMapIfNeeded(String toolName, ToolResult result) {
-    if (result == null || !result.ok() || toolName == null) return;
-    switch (toolName) {
-      case "write_file", "edit_file", "patch_file", "modify_file",
-          "undo", "undo_all", "checkpoint_restore",
-          "run_command", "background_tasks" -> {
-        if (repoMapService != null) repoMapService.invalidate(toolContext.cwd());
-        SymbolIndexService index = resolvedSymbolIndex();
-        if (index != null) index.invalidate(toolContext.cwd());
-        invalidateEvidenceAfterWrite(toolName);
-      }
-      default -> {
-      }
-    }
+    if (result == null || !result.ok() || !mayChangeWorkspace(toolName)) return;
+    if (repoMapService != null) repoMapService.invalidate(toolContext.cwd());
+    SymbolIndexService index = resolvedSymbolIndex();
+    if (index != null) index.invalidate(toolContext.cwd());
+    invalidateEvidenceAfterWrite(toolName);
+  }
+
+  private static boolean mayChangeWorkspace(String toolName) {
+    return isWriteTool(toolName) || isRevertTool(toolName)
+        || "run_command".equals(toolName) || "background_tasks".equals(toolName);
   }
 
   /** 查询前若需要重建情报，先通知三端同一句进度。 */
@@ -556,11 +555,48 @@ public class AgentLoop {
       state.messages.add(new ChatMessage.UserMessage("Continue from your progress update with the next concrete step."));
       return Optional.empty();
     }
+    ProviderUsage usage = assistant.usage();
+    boolean missing = false;
+    if (needsAnswerRetry(state, content)) {
+      if (stopIfCancelled(state)) return Optional.of(finishTurn(state.messages));
+      state.answerRetried = true;
+      listener.onProgressMessage(AnswerGapChecker.RETRY_NOTICE);
+      AgentStep retry = null;
+      try {
+        // 内部指令只进入本次请求副本，避免在会话里多出一条用户消息。
+        List<ChatMessage> request = new ArrayList<>(state.messages);
+        request.add(new ChatMessage.AssistantMessage(content));
+        request.add(new ChatMessage.UserMessage(
+            AnswerGapChecker.retryPrompt(turnTaskText, state.readPaths, state.searchedPaths)));
+        retry = callModel(request);
+      } catch (Exception error) {
+        // 补答失败不让整轮失败，改为列出已读路径。
+      }
+      if (stopIfCancelled(state)) return Optional.of(finishTurn(state.messages));
+      if (retry != null) reportUsage(retry);
+      missing = true;
+      // 补答返回的工具调用一律不执行。
+      if (retry instanceof AgentStep.AssistantStep second && second.kind() != AgentStep.Kind.PROGRESS
+          && second.content() != null && !second.content().isBlank()) {
+        content = second.content().trim();
+        usage = second.usage();
+        missing = AnswerGapChecker.isMissingConclusion(content);
+      }
+    }
     String checked = checkFinalAnswer(content, state);
+    // 说明段在核对之后追加，列出的已检索路径不会被误标成未知。
+    if (missing) checked = checked + "\n\n" + AnswerGapChecker.gapNotice(state.readPaths, state.searchedPaths);
     listener.onAssistantMessage(checked);
     recordExperienceText(checked);
-    state.messages.add(new ChatMessage.AssistantMessage(checked, assistant.usage(), false));
+    state.messages.add(new ChatMessage.AssistantMessage(checked, usage, false));
     return finishOrContinueAfterVerify(state, true);
+  }
+
+  private boolean needsAnswerRetry(TurnState state, String content) {
+    if (!evidenceCheckEnabled || resolvedLedger() == null) return false;
+    if (state.answerRetried || state.changedWorkspace || state.planConfirmed) return false;
+    if (state.readPaths.isEmpty() && state.searchedPaths.isEmpty()) return false;
+    return AnswerGapChecker.shouldCheck(turnTaskText) && AnswerGapChecker.isMissingConclusion(content);
   }
 
   private Optional<List<ChatMessage>> executeToolBatch(TurnState state, AgentStep.ToolCallsStep toolCalls)
@@ -663,6 +699,10 @@ public class AgentLoop {
         if (hookService != null) hookService.setAllowWorkspaceWrite(hookMayWriteWorkspace());
       }
       invalidateRepoMapIfNeeded(call.toolName(), result);
+      if (result != null && result.ok() && mayChangeWorkspace(call.toolName())) {
+        state.searchResults.clear();
+        state.changedWorkspace = true;
+      }
       noteSymbolIndexFailure(call.toolName(), result);
       recordEvidence(state, call, result);
       listener.onToolResult(call.toolName(), result.output(), !result.ok());
@@ -671,7 +711,7 @@ public class AgentLoop {
       }
       notifyTestResultIfRecorded(testsBefore);
       noteTurnProgress(call.toolName(), call.input(), result, testsBefore);
-      noteEmptyGrep(state, call.toolName(), result);
+      noteSearchOutcome(state, call.toolName(), result);
       emitTurnActivity("waiting_model", "");
       batch.executed.add(new ExecutedToolResult(call, result));
       batch.pendingResults.add(
@@ -733,6 +773,7 @@ public class AgentLoop {
       state.intent = TurnIntent.WORK;
       currentTurnIntent = TurnIntent.WORK;
       state.resetRemainingAfterPlanConfirm = true;
+      state.planConfirmed = true;
       return Optional.empty();
     }
     return finishOrContinueAfterVerify(state, false);
@@ -1065,8 +1106,25 @@ public class AgentLoop {
       ToolContext callContext,
       TurnState state
   ) {
-    if ("grep_files".equals(toolName) && state.consecutiveEmptyGreps >= 3) {
-      return ToolResult.error("连续 3 次文本搜索没有匹配。请先根据已读内容作答，不要继续换词搜索。");
+    if ("grep_files".equals(toolName)) {
+      state.searchReused = false;
+      List<String> key = GrepFilesTool.searchKey(toolContext.cwd(), input);
+      // 先查本轮缓存：达到空搜上限后，完全相同的搜索仍返回上次结果。
+      String cached = state.searchResults.get(key);
+      if (cached != null) {
+        state.searchReused = true;
+        return ToolResult.ok(SEARCH_REUSED_NOTICE + "\n" + cached);
+      }
+      if (state.consecutiveEmptyGreps >= 3) {
+        return ToolResult.error("连续 3 次文本搜索没有匹配。请先根据已读内容作答，不要继续换词搜索。");
+      }
+      if (tools.find(toolName) != null) {
+        ToolResult result = tools.execute(toolName, input, callContext);
+        if (result != null && result.ok() && result.output() != null) {
+          state.searchResults.put(key, result.output());
+        }
+        return result;
+      }
     }
     if (tools.find(toolName) != null) {
       return tools.execute(toolName, input, callContext);
@@ -1149,8 +1207,15 @@ public class AgentLoop {
     private boolean resetRemainingAfterPlanConfirm;
     private TurnIntent intent = TurnIntent.WORK;
     private int consecutiveEmptyGreps;
+    private final java.util.Map<List<String>, String> searchResults = new java.util.HashMap<>();
+    private boolean searchReused;
     private boolean usedReadingTools;
     private boolean wroteFiles;
+    private boolean changedWorkspace;
+    private boolean planConfirmed;
+    private boolean answerRetried;
+    private final java.util.Set<String> readPaths = new java.util.LinkedHashSet<>();
+    private final java.util.Set<String> searchedPaths = new java.util.LinkedHashSet<>();
 
     private TurnState(List<ChatMessage> messages, String turnId) {
       this.messages = messages;
@@ -1183,24 +1248,26 @@ public class AgentLoop {
     if (ledger == null || result == null || !result.ok() || call == null) return;
     String toolName = call.toolName();
     if ("read_file".equals(toolName)) {
-      String path = call.input() == null ? "" : call.input().path("path").asText("");
-      ledger.record(toolContext.cwd(), path, EvidenceKind.READ);
+      recordTurnEvidence(state, ledger, com.agentcode.tools.ReadFileTool.requestedPath(call.input()),
+          EvidenceKind.READ);
       state.usedReadingTools = true;
       return;
     }
     if ("grep_files".equals(toolName)) {
       state.usedReadingTools = true;
-      recordSearchHits(ledger, result.output(), EvidenceKind.SEARCH);
+      for (String path : GrepFilesTool.hitPaths(result.output())) {
+        recordTurnEvidence(state, ledger, path, EvidenceKind.SEARCH);
+      }
       return;
     }
     if (isSymbolQuery(toolName)) {
       state.usedReadingTools = true;
-      recordQueryHits(ledger, toolName, result.output());
+      recordQueryHits(state, ledger, toolName, result.output());
       return;
     }
     if ("explore".equals(toolName)) {
       state.usedReadingTools = true;
-      recordExploreEvidence(ledger, result.output());
+      recordExploreEvidence(state, ledger, result.output());
       return;
     }
     if ("write_file".equals(toolName) || "edit_file".equals(toolName)
@@ -1212,30 +1279,31 @@ public class AgentLoop {
     }
   }
 
-  private void recordSearchHits(EvidenceLedger ledger, String output, EvidenceKind kind) {
-    if (output == null || output.startsWith("没有匹配")) return;
-    for (String line : output.split("\n")) {
-      int colon = line.indexOf(':');
-      if (colon <= 0) continue;
-      ledger.record(toolContext.cwd(), line.substring(0, colon).replace('\\', '/'), kind);
-    }
+  /** 记入会话账本，同时留下本轮实际拿到的路径，供补答使用。 */
+  private void recordTurnEvidence(TurnState state, EvidenceLedger ledger, String raw, EvidenceKind kind) {
+    String path = com.agentcode.fs.WorkspaceRelativePath.normalize(toolContext.cwd(), raw);
+    if (path.isEmpty()) return;
+    ledger.record(toolContext.cwd(), path, kind);
+    if (!ledger.hasAnyValid(toolContext.cwd(), path)) return;
+    if (kind == EvidenceKind.READ || kind == EvidenceKind.EXPLORE) state.readPaths.add(path);
+    else state.searchedPaths.add(path);
   }
 
-  private void recordQueryHits(EvidenceLedger ledger, String toolName, String output) {
+  private void recordQueryHits(TurnState state, EvidenceLedger ledger, String toolName, String output) {
     if (output == null || output.startsWith("没有找到") || output.startsWith("情报暂不可用")) return;
     for (String line : output.split("\n")) {
       String path = pathFromQueryLine(toolName, line.trim());
-      if (path != null) ledger.record(toolContext.cwd(), path, EvidenceKind.QUERY);
+      if (path != null) recordTurnEvidence(state, ledger, path, EvidenceKind.QUERY);
     }
   }
 
-  private void recordExploreEvidence(EvidenceLedger ledger, String output) {
+  private void recordExploreEvidence(TurnState state, EvidenceLedger ledger, String output) {
     if (output == null || output.startsWith("探索失败")) return;
     List<String> reads = sectionPaths(output, "已读路径：");
     List<String> cited = sectionPaths(output, "引用路径：");
-    ledger.recordExploreReads(toolContext.cwd(), reads, List.of());
+    for (String path : reads) recordTurnEvidence(state, ledger, path, EvidenceKind.EXPLORE);
     for (String path : cited) {
-      if (!reads.contains(path)) ledger.record(toolContext.cwd(), path, EvidenceKind.SEARCH);
+      if (!reads.contains(path)) recordTurnEvidence(state, ledger, path, EvidenceKind.SEARCH);
     }
   }
 
@@ -1279,6 +1347,10 @@ public class AgentLoop {
 
   /** 调用模型前发出等待状态；超过 3 秒仍未返回时再通知一次。 */
   private AgentStep callModel(TurnState state) throws Exception {
+    return callModel(state.messages);
+  }
+
+  private AgentStep callModel(List<ChatMessage> messages) throws Exception {
     emitTurnActivity("waiting_model", "");
     AtomicBoolean modelDone = new AtomicBoolean(false);
     Thread waitNotice = new Thread(() -> {
@@ -1294,12 +1366,12 @@ public class AgentLoop {
     try {
       ModelAdapter primary = currentAdapter();
       try {
-        return primary.next(requestMessages(state.messages), listener, visibleTools());
+        return primary.next(requestMessages(messages), listener, visibleTools());
       } catch (Exception error) {
         if (primary == sessionModel()) throw error;
         listener.onProgressMessage("角色模型失败，改用当前会话模型重试一次。");
         try {
-          return sessionModel().next(requestMessages(state.messages), listener, visibleTools());
+          return sessionModel().next(requestMessages(messages), listener, visibleTools());
         } catch (Exception retry) {
           ModelRole role = currentRole();
           String name = roleModels == null ? "" : roleModels.displayName(role);
@@ -1317,6 +1389,19 @@ public class AgentLoop {
     if (cancelled) return;
     long elapsed = turnStartedAtMillis <= 0 ? 0 : Math.max(0, System.currentTimeMillis() - turnStartedAtMillis);
     listener.onTurnActivity(phase, detail == null ? "" : detail, turnToolCalls, elapsed);
+  }
+
+  /** 复用的搜索结果不改变空搜计数；纠正和复用说明通过进度通知各端。 */
+  private void noteSearchOutcome(TurnState state, String toolName, ToolResult result) {
+    if (!"grep_files".equals(toolName) || result == null || !result.ok()) return;
+    if (state.searchReused) {
+      state.searchReused = false;
+      listener.onProgressMessage(SEARCH_REUSED_NOTICE);
+      return;
+    }
+    String notice = GrepFilesTool.correctionNotice(result.output());
+    if (!notice.isEmpty()) listener.onProgressMessage(notice);
+    noteEmptyGrep(state, toolName, result);
   }
 
   /** 空 grep 不算工具失败，但进入本轮连续空搜计数。命中后清零。 */
@@ -1447,6 +1532,8 @@ public class AgentLoop {
             result = ToolResult.error(output + " 未完成范围：" + (scope.isBlank() ? "本次探索" : scope));
           }
         }
+        // 纯探索批次不经过 runToolCalls 的逐个执行分支，必须在这里记账。
+        recordEvidence(state, call, result);
         listener.onExploreEnd(result == null ? "" : result.output());
         listener.onToolResult(call.toolName(), result == null ? "" : result.output(), result == null || !result.ok());
         batch.executed.add(new ExecutedToolResult(call, result));

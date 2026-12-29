@@ -1,5 +1,6 @@
 package com.agentcode.session;
 
+import com.agentcode.fs.WorkspaceRelativePath;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -15,7 +16,7 @@ import java.util.regex.Pattern;
  */
 public final class EvidenceChecker {
   private static final Pattern PATH = Pattern.compile(
-      "(?:[\\w.-]+/)*[\\w.-]+\\.(?:java|kt|kts|py|js|jsx|ts|tsx|go|rs|c|h|cc|cpp|hpp|cs|rb|php|swift|scala|txt|md)");
+      "(?:(?<![\\w])[A-Za-z]:(?=[/\\\\]))?[/\\\\]?(?:[\\w.-]+[/\\\\])*[\\w.-]+\\.(?:java|kt|kts|py|js|jsx|ts|tsx|go|rs|c|h|cc|cpp|hpp|cs|rb|php|swift|scala|txt|md)");
   public static final String UNKNOWN_HEADER = "未知路径：";
   public static final String UNKNOWN_NEXT = "下一步：先读这些路径，或指定路径让我继续读。";
 
@@ -35,11 +36,17 @@ public final class EvidenceChecker {
     String body = text == null ? "" : text;
     if (ledger == null || !shouldCheck(body, context)) return body;
     List<String> unknown = new ArrayList<>();
-    for (String path : extractPaths(body, ledger)) {
+    for (String raw : extractPaths(body, ledger)) {
+      String path = WorkspaceRelativePath.normalize(cwd, raw);
+      if (path.isEmpty()) {
+        // 工作区外的路径不能作为本仓库依据，按原文标成未知。
+        if (!unknown.contains(raw)) unknown.add(raw);
+        continue;
+      }
       if (ledger.hasWriteEvidence(cwd, path) && context != null && context.dailyWriteOnly()) continue;
       if (ledger.hasBehaviorEvidence(cwd, path)) continue;
       if (ledger.hasWriteEvidence(cwd, path) && !containsJudgement(body)) continue;
-      if (ledger.hasOnlySearchEvidence(cwd, path) && mentionedAsLookHereOrUnknown(body, path)) continue;
+      if (ledger.hasOnlySearchEvidence(cwd, path) && mentionedAsLookHereOrUnknown(body, raw)) continue;
       if (!unknown.contains(path)) unknown.add(path);
     }
     if (unknown.isEmpty()) return body;
@@ -52,17 +59,18 @@ public final class EvidenceChecker {
     return out.toString();
   }
 
+  /** 抽出回答里的原文写法，归一留给调用方，便于回查原文所在行。 */
   static List<String> extractPaths(String text, EvidenceLedger ledger) {
     Set<String> paths = new LinkedHashSet<>();
     if (text == null || text.isBlank()) return List.of();
     Matcher matcher = PATH.matcher(text);
     while (matcher.find()) {
-      paths.add(matcher.group().replace('\\', '/'));
+      paths.add(matcher.group());
     }
     if (ledger != null) {
-      for (String token : text.split("[\\s,;，。]+")) {
+      for (String token : text.split("[\\s,;，。、：]+")) {
         String cleaned = token.replace("`", "").replace("\"", "");
-        if (ledger.knowsPath(cleaned)) paths.add(cleaned.replace('\\', '/'));
+        if (!paths.contains(cleaned) && ledger.knowsPath(cleaned)) paths.add(cleaned);
       }
     }
     return List.copyOf(paths);

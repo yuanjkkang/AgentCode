@@ -3,6 +3,7 @@ package com.agentcode.tools;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.agentcode.context.SymbolIndexService;
+import com.agentcode.context.SymbolKind;
 import com.agentcode.context.SymbolQueryHit;
 import com.agentcode.context.SymbolQueryResult;
 import com.agentcode.fs.CanonicalPath;
@@ -24,6 +25,9 @@ public final class SymbolQueryTool implements ToolDefinition {
     REFERENCES,
     IMPLEMENTATIONS
   }
+
+  // 说明行不含半角冒号，避免被当成命中行。
+  private static final String TYPE_REFERENCE_NOTICE = "这是类型名引用。字段上的方法调用还要再搜索或阅读这些文件。";
 
   private final Kind kind;
   private final SymbolIndexService index;
@@ -92,7 +96,18 @@ public final class SymbolQueryTool implements ToolDefinition {
     if (result.hits().isEmpty()) {
       return ToolResult.ok(emptyMessage(symbol));
     }
-    return ToolResult.ok(formatHits(result));
+    String output = formatHits(result);
+    if (kind == Kind.REFERENCES && isType(context.cwd(), symbol)) {
+      output = output + "\n" + TYPE_REFERENCE_NOTICE;
+    }
+    return ToolResult.ok(output);
+  }
+
+  /** 情报里有定义时按定义种类判断；仓库外的类型按首字母大写判断。 */
+  private boolean isType(Path cwd, String symbol) {
+    List<SymbolQueryHit> definitions = index.findDefinition(cwd, symbol, null).hits();
+    if (definitions.isEmpty()) return Character.isUpperCase(symbol.trim().charAt(0));
+    return definitions.stream().anyMatch(hit -> hit.kind() == SymbolKind.TYPE);
   }
 
   private String emptyMessage(String symbol) {

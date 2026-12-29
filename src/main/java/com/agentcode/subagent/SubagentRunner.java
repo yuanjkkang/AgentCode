@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.agentcode.core.AgentLoop;
 import com.agentcode.core.AgentLoopListener;
 import com.agentcode.core.ChatMessage;
+import com.agentcode.fs.WorkspaceRelativePath;
 import com.agentcode.hooks.HookService;
 import com.agentcode.mode.AgentMode;
 import com.agentcode.mode.ModeController;
@@ -15,6 +16,9 @@ import com.agentcode.tool.ToolContext;
 import com.agentcode.tool.ToolDefinition;
 import com.agentcode.tool.ToolRegistry;
 import com.agentcode.tools.DefaultTools;
+import com.agentcode.tools.GrepFilesTool;
+import com.agentcode.tools.ReadFileTool;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -90,7 +94,7 @@ public final class SubagentRunner {
     if (parentContext == null || parentContext.cwd() == null) return "探索失败：缺少执行工作区";
     try {
       ToolContext childContext = childContext(parentContext);
-      PathCollector collector = new PathCollector();
+      PathCollector collector = new PathCollector(parentContext.cwd());
       int steps = maxStepsOverride > 0 ? maxStepsOverride : maxSteps;
       AgentLoop loop = new AgentLoop(model, tools, childContext, steps, collector, 200_000);
       loop.setEvidenceCheckEnabled(false);
@@ -171,44 +175,55 @@ public final class SubagentRunner {
   private static final class PathCollector implements AgentLoopListener {
     private final Set<String> paths = new LinkedHashSet<>();
     private final Set<String> readPaths = new LinkedHashSet<>();
-    private String lastTool;
+    private final Path cwd;
     private JsonNode lastInput;
+
+    PathCollector(Path cwd) {
+      this.cwd = cwd;
+    }
 
     @Override
     public void onToolStart(String toolName, JsonNode input) {
-      this.lastTool = toolName;
       this.lastInput = input;
+    }
+
+    /** 交回主会话的路径统一为工作区相对路径，工作区外的丢弃。 */
+    private String collect(String raw) {
+      String path = WorkspaceRelativePath.normalize(cwd, raw);
+      if (!path.isEmpty()) paths.add(path);
+      return path;
     }
 
     @Override
     public void onToolResult(String toolName, String output, boolean isError) {
       if (isError || output == null || output.isBlank()) return;
       if ("read_file".equals(toolName) && lastInput != null) {
-        String path = lastInput.path("path").asText("");
-        if (!path.isBlank()) {
-          paths.add(path);
-          readPaths.add(path);
-        }
+        String path = collect(ReadFileTool.requestedPath(lastInput));
+        if (!path.isEmpty()) readPaths.add(path);
         return;
       }
       if ("grep_files".equals(toolName)) {
-        for (String line : output.split("\n")) {
-          int colon = line.indexOf(':');
-          if (colon > 0) paths.add(line.substring(0, colon).replace('\\', '/'));
-        }
+        GrepFilesTool.hitPaths(output).forEach(this::collect);
         return;
       }
       if ("glob_files".equals(toolName) || "list_files".equals(toolName)) {
+        if (output.startsWith("没有匹配")) return;
+        // 这两个工具的输出相对各自的查找目录，先补回目录前缀。
+        String base = WorkspaceRelativePath.normalize(cwd,
+            lastInput == null ? "" : lastInput.path("path").asText(""));
         for (String line : output.split("\n")) {
           String trimmed = line.trim();
           if (trimmed.isBlank() || trimmed.startsWith("[")) continue;
-          paths.add(trimmed.replace('\\', '/'));
+          String path = WorkspaceRelativePath.normalize(cwd, base.isEmpty() ? trimmed : base + "/" + trimmed);
+          if (!path.isEmpty()) paths.add(trimmed.endsWith("/") ? path + "/" : path);
         }
         return;
       }
       if ("find_definition".equals(toolName) || "find_references".equals(toolName)
           || "find_implementations".equals(toolName)) {
-        collectQueryPaths(output, paths);
+        Set<String> found = new LinkedHashSet<>();
+        collectQueryPaths(output, found);
+        found.forEach(this::collect);
       }
     }
 

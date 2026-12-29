@@ -20,6 +20,7 @@ final class ConsoleAgentListener implements AgentLoopListener {
   private final ModelAdapter model;
   private final Path cwd;
   private String lastCommandOutput = "";
+  private boolean midStream;
 
   ConsoleAgentListener(CliSession session, ModelAdapter model, Path cwd) {
     this.session = session;
@@ -37,6 +38,9 @@ final class ConsoleAgentListener implements AgentLoopListener {
   @Override
   public void onProgressMessage(String content) {
     if (content != null && !content.isBlank()) {
+      // 补答进度紧跟在已流出的正文之后，先换行。
+      if (midStream) System.out.println();
+      midStream = false;
       System.out.println("[progress] " + content);
     }
   }
@@ -45,6 +49,7 @@ final class ConsoleAgentListener implements AgentLoopListener {
   public void onAssistantDelta(String delta) {
     if (delta != null && !delta.isEmpty()) {
       session.consoleStreamedThisTurn = true;
+      midStream = !delta.endsWith("\n");
       System.out.print(delta);
     }
   }
@@ -53,9 +58,12 @@ final class ConsoleAgentListener implements AgentLoopListener {
   public void onAssistantMessage(String content) {
     if (session.consoleStreamedThisTurn) {
       System.out.println();
-      // 流式先展示模型原文。本轮结束时若循环补了未知路径，再追加同一段补记。
+      midStream = false;
+      // 流式先展示模型原文。本轮结束时若循环补了未知路径或未形成结论说明，再追加同一段补记。
       if (content != null) {
         int at = content.indexOf("未知路径：");
+        int gap = content.lastIndexOf(com.agentcode.core.AnswerGapChecker.GAP_HEADER + "\n已读路径：");
+        if (gap >= 0 && (at < 0 || gap < at)) at = gap;
         if (at >= 0) System.out.println(content.substring(at));
       }
     }
@@ -63,12 +71,14 @@ final class ConsoleAgentListener implements AgentLoopListener {
 
   @Override
   public void onTurnActivity(String phase, String detail, int toolCalls, long elapsedMillis) {
+    midStream = false;
     System.out.println("[activity] " + (elapsedMillis / 1000) + "s tools=" + toolCalls
         + " " + activityLabel(phase, detail));
   }
 
   @Override
   public void onToolStart(String toolName, com.fasterxml.jackson.databind.JsonNode input) {
+    midStream = false;
     System.out.println("[tool] " + toolName + " started");
   }
 

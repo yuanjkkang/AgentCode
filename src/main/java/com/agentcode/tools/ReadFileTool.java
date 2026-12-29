@@ -37,9 +37,14 @@ public class ReadFileTool implements ToolDefinition {
     return JsonSchemas.required(schema, "path");
   }
 
+  /** 取出调用方给出的路径，兼容常见别名。记账和探索收集路径共用这里。 */
+  public static String requestedPath(JsonNode input) {
+    return JsonSchemas.textAny(input, "", "path", "file_path", "filepath", "filePath");
+  }
+
   @Override
   public ToolResult run(JsonNode input, ToolContext context) throws Exception {
-    String rawPath = JsonSchemas.textAny(input, "", "path", "file_path", "filepath", "filePath");
+    String rawPath = requestedPath(input);
     if (rawPath.isBlank()) return ToolResult.error("path is required");
     WorkspaceFileAccess.ResolvedPath resolved = WorkspaceFileAccess.resolveReadable(context, rawPath);
     if (!resolved.ok()) return ToolResult.error(resolved.error());

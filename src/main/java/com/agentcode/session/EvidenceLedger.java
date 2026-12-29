@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.agentcode.fs.CanonicalPath;
+import com.agentcode.fs.WorkspaceRelativePath;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -59,8 +60,10 @@ public final class EvidenceLedger {
   public synchronized void record(Path cwd, String relativePath, EvidenceKind kind) {
     if (relativePath == null || relativePath.isBlank() || kind == null) return;
     if (!sameWorkspace(cwd)) return;
-    String path = relativePath.replace('\\', '/');
+    String path = WorkspaceRelativePath.normalize(cwd, relativePath);
     String fingerprint = fingerprint(cwd, path);
+    // 对不上现有文件的路径没有可用指纹，不入账。
+    if (fingerprint.isBlank()) return;
     records.removeIf(record -> record.path().equals(path) && record.kind() == kind);
     records.add(new EvidenceRecord(path, kind, fingerprint));
     save();
@@ -68,8 +71,13 @@ public final class EvidenceLedger {
 
   public synchronized void recordExploreReads(Path cwd, List<String> readPaths, List<String> unfinished) {
     if (readPaths == null) return;
-    for (String path : readPaths) {
-      if (inUnfinished(path, unfinished)) continue;
+    List<String> scopes = new ArrayList<>();
+    if (unfinished != null) {
+      for (String scope : unfinished) scopes.add(WorkspaceRelativePath.normalize(cwd, scope));
+    }
+    for (String raw : readPaths) {
+      String path = WorkspaceRelativePath.normalize(cwd, raw);
+      if (path.isEmpty() || inUnfinished(path, scopes)) continue;
       record(cwd, path, EvidenceKind.EXPLORE);
     }
   }
@@ -94,14 +102,16 @@ public final class EvidenceLedger {
   }
 
   public synchronized boolean knowsPath(String relativePath) {
-    if (relativePath == null) return false;
-    String path = relativePath.replace('\\', '/');
+    if (relativePath == null || records.isEmpty()) return false;
+    if (records.stream().anyMatch(record -> record.path().equals(relativePath))) return true;
+    String path = WorkspaceRelativePath.normalize(workspace, relativePath);
+    if (path.isEmpty()) return false;
     return records.stream().anyMatch(record -> record.path().equals(path));
   }
 
   public synchronized void invalidatePath(Path cwd, String relativePath) {
     if (relativePath == null || relativePath.isBlank()) return;
-    String path = relativePath.replace('\\', '/');
+    String path = WorkspaceRelativePath.normalize(cwd == null ? workspace : cwd, relativePath);
     records.removeIf(record -> record.path().equals(path));
     save();
   }
@@ -152,7 +162,11 @@ public final class EvidenceLedger {
         String fingerprint = item.path("fingerprint").asText("");
         if (path.isBlank() || kindName.isBlank()) continue;
         EvidenceKind kind = EvidenceKind.valueOf(kindName);
-        records.add(new EvidenceRecord(path.replace('\\', '/'), kind, fingerprint));
+        // 旧账本可能存了绝对路径或缺少目录前缀的路径，加载时逐条归一。
+        String normalized = WorkspaceRelativePath.normalize(workspace, path);
+        if (normalized.isEmpty() || !Files.isRegularFile(workspace.resolve(normalized))) continue;
+        records.removeIf(record -> record.path().equals(normalized) && record.kind() == kind);
+        records.add(new EvidenceRecord(normalized, kind, fingerprint));
       }
     } catch (Exception ignored) {
       records.clear();
@@ -162,7 +176,8 @@ public final class EvidenceLedger {
   private List<EvidenceKind> validKinds(Path cwd, String relativePath) {
     List<EvidenceKind> kinds = new ArrayList<>();
     if (relativePath == null || relativePath.isBlank() || !sameWorkspace(cwd)) return kinds;
-    String path = relativePath.replace('\\', '/');
+    String path = WorkspaceRelativePath.normalize(cwd, relativePath);
+    if (records.stream().noneMatch(record -> record.path().equals(path))) return kinds;
     String current = fingerprint(cwd, path);
     if (current.isBlank()) return kinds;
     for (EvidenceRecord record : records) {
@@ -183,11 +198,9 @@ public final class EvidenceLedger {
 
   private static boolean inUnfinished(String path, List<String> unfinished) {
     if (path == null || unfinished == null || unfinished.isEmpty()) return false;
-    String normalized = path.replace('\\', '/');
-    for (String scope : unfinished) {
-      if (scope == null || scope.isBlank()) continue;
-      String prefix = scope.replace('\\', '/');
-      if (normalized.equals(prefix) || normalized.startsWith(prefix.endsWith("/") ? prefix : prefix + "/")) {
+    for (String prefix : unfinished) {
+      if (prefix == null || prefix.isBlank()) continue;
+      if (path.equals(prefix) || path.startsWith(prefix + "/")) {
         return true;
       }
     }

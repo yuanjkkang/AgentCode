@@ -38,7 +38,9 @@ public final class TurnIntentClassifier {
     return false;
   }
 
-  private static boolean hasModifyIntent(String value) {
+  /** 用户原文是否带有明确的修改要求。 */
+  public static boolean hasModifyIntent(String value) {
+    if (value == null) return false;
     if (value.contains("把") && value.contains("改")) return true;
     for (String marker : MODIFY_MARKERS) {
       if (value.contains(marker)) return true;

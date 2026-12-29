@@ -65,6 +65,17 @@ class McpServeServerTest {
   }
 
   @Test
+  void t22SubdirectorySearchReturnsWorkspaceRelativePath() throws Exception {
+    Path cwd = Files.createTempDirectory("agentcode-mcp-grep");
+    Files.createDirectories(cwd.resolve("src/main"));
+    Files.writeString(cwd.resolve("src/main/App.java"), "class App {}\n");
+    JsonNode result = callTool(cwd, "grep_files",
+        MAPPER.createObjectNode().put("pattern", "class App").put("path", "src/main"));
+    assertFalse(result.path("isError").asBoolean(), result.toString());
+    assertTrue(result.toString().contains("src/main/App.java:1:"), result.toString());
+  }
+
+  @Test
   void writeAndCommandAreDeniedWithoutSavedAllowAndLeaveWorkspaceUnchanged() throws Exception {
     Path cwd = Files.createTempDirectory("agentcode-mcp-deny");
     Path file = cwd.resolve("hello.txt");
